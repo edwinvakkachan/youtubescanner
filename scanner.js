@@ -718,7 +718,11 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
     }
     const completedAt = new Date();
     if (scannedVideos.length) { await ScannedVideoHistory.insertMany(scannedVideos, { ordered: false }); scannedVideosSaved = true; }
-    const lastEntryId = entries.length ? videoId(entries.at(-1)) : '';
+    // Advance only past entries that this run actually processed. `feed` may
+    // contain more entries than the per-run batch when yt-dlp had to walk from
+    // the newest upload back to the saved cursor; advancing to feed.at(-1)
+    // would silently skip the unprocessed part of that backlog.
+    const lastEntryId = entries.length ? videoId(entries.slice(0, limit).at(-1)) : '';
     await Source.updateOne({ _id: source._id }, { $set: { lastScannedAt: completedAt, ...(lastEntryId ? { scanCursorVideoId: lastEntryId } : {}) } });
     await ScanHistory.updateOne({ _id: history._id }, { $set: { completedAt, inspected, matched, rejected, errorCount: errors.length, errorDetails: errors, status: errors.length ? (inspected ? 'PARTIAL' : 'FAILED') : 'COMPLETED' } });
     logger.info('source_scan_completed', { sourceId: sourceKey, sourceName: source.name, status: errors.length ? (inspected ? 'PARTIAL' : 'FAILED') : 'COMPLETED', inspected, matched, rejected, thumbnailGeminiAttempted: geminiAttempted, thumbnailGeminiSkipped: geminiResults.skippedIds.size, geminiLastScannedVideoId: source.geminiLastScannedVideoId || null, errors: errors.length, durationMs: completedAt.getTime() - startedAt.getTime() });
