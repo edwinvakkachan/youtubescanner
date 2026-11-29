@@ -41,8 +41,13 @@ function runYtDlp(source, limit, stopAfterVideoId = '') {
         const entry = JSON.parse(line);
         entries.push(entry);
         logger.info('ytdlp_video_metadata_received', { sourceId: String(source._id), sourceName: source.name, videoNumber: entries.length, videoId: entry.id || null, title: String(entry.title || '').slice(0, 180), uploadDate: entry.upload_date || null, durationSeconds: entry.duration ?? null });
-        if (stopAfterVideoId && cursorIndex < 0 && videoId(entry) === stopAfterVideoId) cursorIndex = entries.length - 1;
-        if (stopAfterVideoId && ((cursorIndex >= 0 && entries.length - cursorIndex - 1 >= limit) || entries.length >= 10000)) child.kill();
+        if (stopAfterVideoId && cursorIndex < 0 && videoId(entry) === stopAfterVideoId) {
+          cursorIndex = entries.length - 1;
+          // The cursor is the boundary: older entries are irrelevant to a
+          // normal scan, so stop yt-dlp as soon as it is reached.
+          child.kill();
+        }
+        if (stopAfterVideoId && entries.length >= 10000) child.kill();
       } catch (err) {
         parseErrors++;
         logger.warn('ytdlp_metadata_line_invalid', { sourceId: String(source._id), sourceName: source.name, message: err.message });
@@ -653,24 +658,45 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
       logger.info('source_scan_completed', { sourceId: sourceKey, sourceName: source.name, mode, status: errors.length ? 'PARTIAL' : 'COMPLETED', inspected, matched, rejected, errors: errors.length, durationMs: completedAt.getTime() - startedAt.getTime() });
       return { sourceId: sourceKey, inspected, matched, rejected, errors: errors.length, mode, queued: adaptiveResult.queued, geminiAttempted: adaptiveResult.geminiAttempted };
     }
-    // Fetch enough of the feed to find the saved boundary. yt-dlp returns channel
-    // uploads newest first, so continuing after the cursor walks toward older uploads.
-    const feed = await runYtDlp(source, limit, source.scanCursorVideoId || '');
-    const cursorIndex = source.scanCursorVideoId ? feed.findIndex(entry => videoId(entry) === source.scanCursorVideoId) : -1;
+    // yt-dlp returns uploads newest first. The saved cursor is the newest
+    // upload seen at the last scan boundary. Only inspect unseen uploads newer
+    // than that boundary; never walk into the older archive just because a
+    // channel has no new uploads.
+    const savedCursor = source.scanCursorVideoId || '';
+    const feed = await runYtDlp(source, limit, savedCursor);
+    const cursorIndex = savedCursor ? feed.findIndex(entry => videoId(entry) === savedCursor) : -1;
+    const cursorFound = !savedCursor || cursorIndex >= 0;
     let entries;
-    if (cursorIndex >= 0) {
+    let unseenNewUploadCount = null;
+    let nextScanCursor = savedCursor;
+    if (!savedCursor || !cursorFound) {
+      // First scan (or the old boundary disappeared): establish a fresh
+      // newest-first boundary and inspect only the latest configured batch.
+      entries = feed.slice(0, limit);
+      nextScanCursor = videoId(feed[0]) || savedCursor;
+    } else {
       const newer = feed.slice(0, cursorIndex);
       const alreadyScanned = newer.length
         ? await ScannedVideoHistory.distinct('youtubeId', { sourceId: source._id, youtubeId: { $in: newer.map(videoId).filter(Boolean) } })
         : [];
       const seen = new Set(alreadyScanned);
-      // Process any uploads added since the previous scan first. If they use
-      // only part of the batch, continue through the older backlog afterward.
       const freshUploads = newer.filter(entry => !seen.has(videoId(entry)));
-      entries = [...freshUploads, ...feed.slice(cursorIndex + 1)].slice(0, limit);
-    } else {
-      entries = feed.slice(0, limit);
+      unseenNewUploadCount = freshUploads.length;
+      entries = freshUploads.slice(0, limit);
+      // Keep the previous boundary while there are more new uploads to work
+      // through. When none remain, move it to the current newest upload.
+      if (!freshUploads.length) nextScanCursor = videoId(feed[0]) || savedCursor;
     }
+    const videoSummary = entry => ({ id: videoId(entry), uploadDate: entry.upload_date || entry.release_date || null, title: String(entry.title || '').slice(0, 100) });
+    logger.info('normal_scan_feed_selection', {
+      sourceId: sourceKey, sourceName: source.name, savedCursor: savedCursor || null,
+      cursorFound, cursorIndex: cursorIndex >= 0 ? cursorIndex : null,
+      fetchedCount: feed.length, firstFetched: feed[0] ? videoSummary(feed[0]) : null,
+      lastFetched: feed.length ? videoSummary(feed.at(-1)) : null,
+      unseenNewUploadCount,
+      selectedCount: entries.length, selected: entries.map(videoSummary),
+      nextScanCursor: nextScanCursor || null, batchLimit: limit
+    });
     let geminiResults = { results: new Map(), skippedIds: new Set(), attempted: 0, error: null };
     if (source.thumbnailGeminiEnabled === true || source.visualMatchEnabled === true) {
       geminiResults = await scanNewGeminiThumbnails(source, entries.slice(0, limit));
@@ -718,12 +744,7 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
     }
     const completedAt = new Date();
     if (scannedVideos.length) { await ScannedVideoHistory.insertMany(scannedVideos, { ordered: false }); scannedVideosSaved = true; }
-    // Advance only past entries that this run actually processed. `feed` may
-    // contain more entries than the per-run batch when yt-dlp had to walk from
-    // the newest upload back to the saved cursor; advancing to feed.at(-1)
-    // would silently skip the unprocessed part of that backlog.
-    const lastEntryId = entries.length ? videoId(entries.slice(0, limit).at(-1)) : '';
-    await Source.updateOne({ _id: source._id }, { $set: { lastScannedAt: completedAt, ...(lastEntryId ? { scanCursorVideoId: lastEntryId } : {}) } });
+    await Source.updateOne({ _id: source._id }, { $set: { lastScannedAt: completedAt, ...(nextScanCursor ? { scanCursorVideoId: nextScanCursor } : {}) } });
     await ScanHistory.updateOne({ _id: history._id }, { $set: { completedAt, inspected, matched, rejected, errorCount: errors.length, errorDetails: errors, status: errors.length ? (inspected ? 'PARTIAL' : 'FAILED') : 'COMPLETED' } });
     logger.info('source_scan_completed', { sourceId: sourceKey, sourceName: source.name, status: errors.length ? (inspected ? 'PARTIAL' : 'FAILED') : 'COMPLETED', inspected, matched, rejected, thumbnailGeminiAttempted: geminiAttempted, thumbnailGeminiSkipped: geminiResults.skippedIds.size, geminiLastScannedVideoId: source.geminiLastScannedVideoId || null, errors: errors.length, durationMs: completedAt.getTime() - startedAt.getTime() });
     return { sourceId: sourceKey, inspected, matched, rejected, errors: errors.length };
