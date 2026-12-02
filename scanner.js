@@ -608,7 +608,12 @@ async function processDailyTopVideos(source, entries) {
     passing.push({ entry, result });
   }
   const count = Math.min(10, Math.max(1, Number(source.dailyTopVideosCount) || 1));
-  const selected = passing.sort((a, b) => (Number(b.entry.view_count) || 0) - (Number(a.entry.view_count) || 0)).slice(0, count);
+  const contentType = ['BOTH', 'VIDEOS', 'SHORTS'].includes(source.adaptiveContentType) ? source.adaptiveContentType : 'BOTH';
+  const selectedTypes = contentType === 'VIDEOS' ? ['video'] : contentType === 'SHORTS' ? ['short'] : ['video', 'short'];
+  const selected = selectedTypes.flatMap(type => passing
+    .filter(({ entry }) => (entry._adaptiveContentType || 'video') === type)
+    .sort((a, b) => (Number(b.entry.view_count) || 0) - (Number(a.entry.view_count) || 0))
+    .slice(0, count));
   let queued = 0;
   for (const { entry, result } of selected) queued += await upsertVideo(source, entry, result.matches || []);
   await ChannelRanking.updateOne({ sourceId: source._id, rankingDate: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())), rankingType: 'top-one' }, {
@@ -623,7 +628,7 @@ async function processDailyTopVideos(source, entries) {
   const scannedVideos = entries.map(entry => {
     const id = videoId(entry); const result = gemini.results.get(id) || findMatches(source, entry, entry.description || '');
     const skippedByGemini = gemini.skippedIds.has(id);
-    return { youtubeId: id, title: entry.title || '', url: videoUrl(entry, id), thumbnail: entry.thumbnail || entry.thumbnails?.at(-1)?.url || '', result: skippedByGemini ? 'SKIPPED' : result.error ? 'ERROR' : !result.accepted ? (result.rejectionType || 'KEYWORD_REJECTED') : selectedIds.has(id) ? 'MATCHED' : 'SKIPPED', rejectionReason: skippedByGemini ? 'Skipped because Gemini cursor already passed this video' : result.error ? result.rejectionReason : !result.accepted ? result.rejectionReason || 'Did not match keyword rules' : selectedIds.has(id) ? '' : 'Matched filters but was outside the selected top videos', matchedKeywords: result.matches || [] };
+    return { youtubeId: id, title: entry.title || '', url: videoUrl(entry, id), thumbnail: entry.thumbnail || entry.thumbnails?.at(-1)?.url || '', result: skippedByGemini ? 'SKIPPED' : result.error ? 'ERROR' : !result.accepted ? (result.rejectionType || 'KEYWORD_REJECTED') : selectedIds.has(id) ? 'MATCHED' : 'SKIPPED', rejectionReason: skippedByGemini ? 'Skipped because Gemini cursor already passed this video' : result.error ? result.rejectionReason : !result.accepted ? result.rejectionReason || 'Did not match keyword rules' : selectedIds.has(id) ? '' : `Matched filters but was outside the selected top ${count} ${entry._adaptiveContentType === 'short' ? 'Shorts' : 'videos'}`, matchedKeywords: result.matches || [] };
   }).filter(item => item.youtubeId);
   return { inspected: entries.length, matched: passing.length, rejected, queued, selected: selected.length, geminiAttempted: gemini.attempted, error: gemini.error, scannedVideos };
 }
