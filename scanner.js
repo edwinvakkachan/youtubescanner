@@ -74,12 +74,15 @@ function getAdaptiveFeedUrls(url) {
   return ['videos', 'shorts'].map(tab => `${parsed.origin}${basePath}/${tab}`);
 }
 function entryPublishedAt(entry) {
-  if (/^\d{8}$/.test(entry.upload_date || '')) {
-    const value = entry.upload_date;
+  const dateValue = entry.upload_date || entry.release_date || '';
+  if (/^\d{8}$/.test(dateValue)) {
+    const value = dateValue;
     return new Date(Date.UTC(Number(value.slice(0, 4)), Number(value.slice(4, 6)) - 1, Number(value.slice(6, 8))));
   }
-  const timestamp = Number(entry.release_timestamp ?? entry.timestamp);
-  return Number.isFinite(timestamp) && timestamp > 0 ? new Date(timestamp * 1000) : null;
+  const timestamp = [entry.release_timestamp, entry.timestamp].map(Number).find(value => Number.isFinite(value) && value > 0);
+  if (timestamp) return new Date(timestamp * 1000);
+  const date = Date.parse(dateValue);
+  return Number.isFinite(date) ? new Date(date) : null;
 }
 function runAdaptiveFeed(source, url, contentType, target, cutoffDate) {
   return new Promise((resolve, reject) => {
