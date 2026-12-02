@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { connectDB } = require('./db');
-const { Source, QueuedVideo, ScanHistory, ScannedVideoHistory, AdaptiveVideo, ChannelProfile, ChannelRanking, VideoStatsHistory } = require('./models');
+const { Source, QueuedVideo, ScanHistory, ScannedVideoHistory, GeminiPendingVideo, AdaptiveVideo, ChannelProfile, ChannelRanking, VideoStatsHistory } = require('./models');
 const logger = require('./logger');
 const imagekit = require('./imagekit');
 const { compileSafeRegex } = require('./keyword-search');
@@ -307,12 +307,12 @@ async function scanNewGeminiThumbnails(source, entries, { bypassCursor = false, 
       results.set(id, { accepted: false, matches: [], rejectionType: 'ERROR', rejectionReason: err.message, error: true });
       logger.gemini('ERROR', { model: 'gemini-3.1-flash-lite', sourceId: String(source._id), sourceName: source.name, youtubeId: id, title: String(entry.title || '').slice(0, 180), message: err.message });
       // Don't let one unsupported/corrupt thumbnail block all later videos.
-      await Source.updateOne({ _id: source._id }, { $addToSet: { geminiPendingVideos: {
+      await GeminiPendingVideo.updateOne({ sourceId: source._id, youtubeId: id }, { $set: {
         youtubeId: id, title: entry.title || '', description: entry.description || '', thumbnail,
         upload_date: entry.upload_date || '', release_date: entry.release_date || '',
-        duration: Number.isFinite(entry.duration) ? entry.duration : undefined,
-        url: entry.url || '', webpage_url: entry.webpage_url || ''
-      } } });
+        duration: Number.isFinite(entry.duration) ? entry.duration : null,
+        url: entry.url || '', webpage_url: entry.webpage_url || '', lastError: err.message
+      }, $setOnInsert: { sourceId: source._id }, $inc: { attempts: 1 }, $currentDate: { lastAttemptAt: true } }, { upsert: true });
       if (updateCursor) {
         await Source.updateOne({ _id: source._id }, { $set: { geminiLastScannedVideoId: id } });
         source.geminiLastScannedVideoId = id;
@@ -326,7 +326,19 @@ async function processPendingGemini(source) {
   const freshSource = await Source.findById(source._id).lean();
   if (!freshSource) return { processed: 0, failed: 0 };
   source = freshSource;
-  const pending = source.geminiPendingVideos || [];
+  // Move any entries from the previous embedded representation into the
+  // dedicated MongoDB collection before processing them.
+  for (const entry of source.geminiPendingVideos || []) {
+    const id = videoId(entry);
+    if (!id) continue;
+    await GeminiPendingVideo.updateOne({ sourceId: source._id, youtubeId: id }, { $setOnInsert: {
+      sourceId: source._id, youtubeId: id, title: entry.title || '', description: entry.description || '',
+      thumbnail: entry.thumbnail || '', upload_date: entry.upload_date || '', release_date: entry.release_date || '',
+      duration: Number.isFinite(entry.duration) ? entry.duration : null, url: entry.url || '', webpage_url: entry.webpage_url || ''
+    } }, { upsert: true });
+  }
+  if (source.geminiPendingVideos?.length) await Source.updateOne({ _id: source._id }, { $unset: { geminiPendingVideos: 1 } });
+  const pending = await GeminiPendingVideo.find({ sourceId: source._id }).sort({ createdAt: 1 }).lean();
   if (!pending.length) return { processed: 0, failed: 0 };
   const sourceKey = String(source._id);
   if (activeSources.has(sourceKey)) return { processed: 0, failed: pending.length, skipped: true };
@@ -343,7 +355,7 @@ async function processPendingGemini(source) {
       if (!item || item.error) continue;
       processed++;
       if (item.accepted) matched++; else rejected++;
-      await Source.updateOne({ _id: source._id }, { $pull: { geminiPendingVideos: { youtubeId: id } } });
+      await GeminiPendingVideo.deleteOne({ sourceId: source._id, youtubeId: id });
       scannedVideos.push({ scanId: history._id, sourceId: source._id, youtubeId: id, title: entry.title || '', url: videoUrl(entry, id), thumbnail: entry.thumbnail || '', scannedAt: new Date(), result: item.accepted ? 'MATCHED' : item.rejectionType || 'GEMINI_REJECTED', rejectionReason: item.rejectionReason || '', matchedKeywords: item.matches || [] });
     }
     if (scannedVideos.length) await ScannedVideoHistory.insertMany(scannedVideos, { ordered: false });

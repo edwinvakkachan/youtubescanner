@@ -93,6 +93,15 @@ const scannedVideoHistorySchema = new Schema({
 scannedVideoHistorySchema.index({ sourceId: 1, scannedAt: -1 });
 scannedVideoHistorySchema.index({ scanId: 1, scannedAt: -1 });
 
+const geminiPendingVideoSchema = new Schema({
+  sourceId: { type: Schema.Types.ObjectId, required: true }, youtubeId: { type: String, required: true },
+  title: { type: String, default: '' }, description: { type: String, default: '' }, thumbnail: { type: String, default: '' },
+  upload_date: { type: String, default: '' }, release_date: { type: String, default: '' }, duration: { type: Number, default: null },
+  url: { type: String, default: '' }, webpage_url: { type: String, default: '' }, lastError: { type: String, default: '' },
+  attempts: { type: Number, default: 0 }, lastAttemptAt: { type: Date, default: null }
+}, { timestamps: true, collection: 'gemini_pending_videos' });
+geminiPendingVideoSchema.index({ sourceId: 1, youtubeId: 1 }, { unique: true });
+
 const scannerSettingsSchema = new Schema({
   _id: { type: String, default: 'global' },
   autoScanEnabled: { type: Boolean, default: true },
@@ -147,6 +156,7 @@ module.exports = {
   QueuedVideo: mongoose.models.QueuedVideo || mongoose.model('QueuedVideo', queueSchema, 'youtube_queue'),
   ScanHistory: mongoose.models.ScanHistory || mongoose.model('ScanHistory', historySchema, 'scan_history'),
   ScannedVideoHistory: mongoose.models.ScannedVideoHistory || mongoose.model('ScannedVideoHistory', scannedVideoHistorySchema, 'scanned_video_history'),
+  GeminiPendingVideo: mongoose.models.GeminiPendingVideo || mongoose.model('GeminiPendingVideo', geminiPendingVideoSchema, 'gemini_pending_videos'),
   ScannerSettings: mongoose.models.ScannerSettings || mongoose.model('ScannerSettings', scannerSettingsSchema),
   AdaptiveVideo: mongoose.models.AdaptiveVideo || mongoose.model('AdaptiveVideo', adaptiveVideoSchema),
   ChannelProfile: mongoose.models.ChannelProfile || mongoose.model('ChannelProfile', channelProfileSchema),
