@@ -249,10 +249,13 @@ app.delete('/api/sources/:id', async (req, res, next) => {
     // video when another source still references it; remove videos discovered
     // only by the deleted source.
     const queueItems = await QueuedVideo.find({ 'discoveredSources.sourceId': sourceId }).lean();
+    let queueDeleted = 0;
+    let queueUpdated = 0;
     for (const item of queueItems) {
       const remainingSources = (item.discoveredSources || []).filter(source => String(source.sourceId) !== String(sourceId));
       if (!remainingSources.length) {
         await QueuedVideo.deleteOne({ _id: item._id });
+        queueDeleted++;
         continue;
       }
       const matchedKeywords = [...new Set(remainingSources.flatMap(source => source.matchedKeywords || []))];
@@ -262,11 +265,14 @@ app.delete('/api/sources/:id', async (req, res, next) => {
       await QueuedVideo.updateOne({ _id: item._id }, { $set: {
         discoveredSources: remainingSources, matchedKeywords, priority, priorityRank: bestPriority
       } });
+      queueUpdated++;
     }
 
-    const [history, scannedVideos, adaptiveVideos, profile, rankings, stats] = await Promise.all([
+    const [history, scannedVideos, checkpoints, pendingGemini, adaptiveVideos, profile, rankings, stats] = await Promise.all([
       ScanHistory.deleteMany({ sourceId }),
       ScannedVideoHistory.deleteMany({ sourceId }),
+      ScanCheckpoint.deleteMany({ sourceId }),
+      GeminiPendingVideo.deleteMany({ sourceId }),
       AdaptiveVideo.deleteMany({ sourceId }),
       ChannelProfile.deleteMany({ sourceId }),
       ChannelRanking.deleteMany({ sourceId }),
@@ -274,13 +280,14 @@ app.delete('/api/sources/:id', async (req, res, next) => {
     ]);
     await Source.deleteOne({ _id: sourceId });
     logger.info('source_and_related_data_deleted', {
-      sourceId: req.params.id, sourceName: current.name, queueItems: queueItems.length,
+      sourceId: req.params.id, sourceName: current.name, queueItemsFound: queueItems.length, queueDeleted, queueUpdated,
       scanHistory: history.deletedCount, adaptiveVideos: adaptiveVideos.deletedCount,
       scannedVideos: scannedVideos.deletedCount,
+      checkpoints: checkpoints.deletedCount, pendingGemini: pendingGemini.deletedCount,
       channelProfiles: profile.deletedCount, channelRankings: rankings.deletedCount,
       videoStatsHistory: stats.deletedCount, referenceImages: fileIds.length
     });
-    res.json({ deleted: true, relatedDataDeleted: true });
+    res.json({ deleted: true, relatedDataDeleted: true, queueDeleted, queueUpdated });
   } catch (e) { next(e); }
 });
 app.get('/api/queue', async (req, res, next) => { try {

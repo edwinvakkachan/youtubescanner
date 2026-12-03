@@ -341,7 +341,7 @@ $('#content').addEventListener('click', async e => {
     if (btn.dataset.act === 'edit-source') { const sources = await api('/api/sources'); const source = sources.find(s => s._id === id); if (!source) return toast('This channel source no longer exists', true); return showSource(source); }
     if (btn.dataset.act === 'toggle-gemini') { const sources = await api('/api/sources'); const s = sources.find(x => x._id === id); await api(`/api/sources/${id}`, { method: 'PUT', body: JSON.stringify({ thumbnailGeminiEnabled: !s.thumbnailGeminiEnabled }) }); toast(`Gemini thumbnail analysis ${s.thumbnailGeminiEnabled ? 'disabled' : 'enabled'}`); }
     if (btn.dataset.act === 'toggle-source') { const sources = await api('/api/sources'); const s = sources.find(x => x._id === id); await api(`/api/sources/${id}`, { method: 'PUT', body: JSON.stringify({ enabled: !s.enabled }) }); toast('Source updated'); }
-    if (btn.dataset.act === 'delete-source' && confirm('Delete this source? Existing queue records and scan history will be preserved.')) { await api(`/api/sources/${id}`, { method: 'DELETE' }); toast('Source deleted'); }
+    if (btn.dataset.act === 'delete-source' && confirm('Delete this source and its scan history, checkpoints, pending analysis, and source-only queue records? Queue videos shared with other sources will remain.')) { await api(`/api/sources/${id}`, { method: 'DELETE' }); toast('Source and related data deleted'); }
     if (btn.dataset.act === 'scan-source') {
       btn.disabled = true; btn.textContent = 'Scanning…';
       const r = await api(`/api/scan/${id}`, { method: 'POST' });
