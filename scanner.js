@@ -168,6 +168,9 @@ async function runAdaptiveDiscovery(source, { target = 30, lookbackDays = 90 } =
 }
 function videoId(entry) { return entry.id || (entry.url && /^[\w-]{11}$/.test(entry.url) ? entry.url : null); }
 function videoUrl(entry, id) { return entry.webpage_url || entry.url && /^https?:/.test(entry.url) && entry.url || `https://www.youtube.com/watch?v=${id}`; }
+function scannedVideoHistoryRecord(item, sourceId, scannedAt) {
+  return { sourceId, youtubeId: item.youtubeId, scannedAt, result: item.result };
+}
 function findMatches(source, entry, description = entry.description || '', thumbnailText = '') {
   const includedDescription = source.scanDescription === false && source.generateNfo !== true ? '' : description;
   // NFC normalization keeps canonically equivalent Malayalam and other Unicode
@@ -392,7 +395,7 @@ async function processPendingGemini(source) {
       await GeminiPendingVideo.deleteOne({ sourceId: source._id, youtubeId: id });
       scannedVideos.push({ scanId: history._id, sourceId: source._id, youtubeId: id, title: entry.title || '', url: videoUrl(entry, id), thumbnail: entry.thumbnail || '', scannedAt: new Date(), result: item.accepted ? 'MATCHED' : item.rejectionType || 'GEMINI_REJECTED', rejectionReason: item.rejectionReason || '', matchedKeywords: item.matches || [] });
     }
-    if (scannedVideos.length) await ScannedVideoHistory.insertMany(scannedVideos, { ordered: false });
+    if (scannedVideos.length) await ScannedVideoHistory.insertMany(scannedVideos.map(item => scannedVideoHistoryRecord(item, source._id, item.scannedAt)), { ordered: false });
     const completedAt = new Date();
     await ScanHistory.updateOne({ _id: history._id }, { $set: { completedAt, inspected: pending.length, matched, rejected, errorCount: result.error ? 1 : 0, errorDetails: result.error ? [`Gemini: ${result.error.message}`] : [], status: result.error ? 'PARTIAL' : 'COMPLETED' } });
     logger.info('gemini_pending_pass_completed', { sourceId: sourceKey, sourceName: source.name, attempted: result.attempted, processed, remaining: pending.length - processed, errors: result.error ? 1 : 0 });
@@ -488,10 +491,9 @@ async function processAdaptiveChannel(source, entries, { trending = false } = {}
     const ageDays = Math.max(1, (now - publishedAt) / 86400000);
     const velocityPerDay = growthPerDay ?? (views === null ? null : views / ageDays);
     const adaptiveVideo = {
-      sourceId, youtubeId: id, channelId: entry.channel_id || '', channelName: entry.channel || source.name, title: entry.title || '',
-      description: entry.description || '', thumbnail: entry.thumbnail || (Array.isArray(entry.thumbnails) && entry.thumbnails.at(-1)?.url) || '',
-      videoUrl: videoUrl(entry, id), publishedAt, duration: optionalNumber(entry.duration), contentType: entry._adaptiveContentType || 'video',
-      views, likes, comments, engagementRate, engagementIncomplete: engagementRate === null, statsUpdatedAt: seenAt,
+      sourceId, youtubeId: id,
+      publishedAt, contentType: entry._adaptiveContentType || 'video',
+      views, likes, comments,
       lastDailyViewGrowth: growthPerDay, lastDailyLikeGrowth: likeGrowthPerDay, viewVelocityPerDay: velocityPerDay,
       viewSurge: false, surgeThresholdPerDay: null
     };
@@ -502,6 +504,15 @@ async function processAdaptiveChannel(source, entries, { trending = false } = {}
     }, { upsert: true });
   }
   const videos = await AdaptiveVideo.find({ sourceId, publishedAt: { $lte: now } }).sort({ publishedAt: -1 }).limit(trending ? 90 : 30).lean();
+  const entriesById = new Map(entries.map(entry => [videoId(entry), entry]));
+  for (const video of videos) {
+    const entry = entriesById.get(video.youtubeId);
+    video.engagementRate = video.views > 0 && Number.isFinite(video.likes) && Number.isFinite(video.comments)
+      ? ((video.likes + video.comments) / video.views) * 100 : null;
+    video.title = entry?.title || video.youtubeId;
+    video.thumbnail = entry?.thumbnail || entry?.thumbnails?.at(-1)?.url || '';
+    video.videoUrl = entry ? videoUrl(entry, video.youtubeId) : `https://www.youtube.com/watch?v=${video.youtubeId}`;
+  }
   if (trending) {
     const activeIds = videos.map(video => video.youtubeId);
     await Promise.all([
@@ -533,7 +544,7 @@ async function processAdaptiveChannel(source, entries, { trending = false } = {}
   const dailyGrowth = videos.map(video => video.lastDailyViewGrowth).filter(Number.isFinite);
   profileValues.averageDailyViewGrowth = dailyGrowth.length ? dailyGrowth.reduce((sum, value) => sum + value, 0) / dailyGrowth.length : null;
   const profile = await ChannelProfile.findOneAndUpdate({ sourceId }, {
-    $set: { ...profileValues, sourceId, channelId: videos.find(video => video.channelId)?.channelId || '', channelName: videos.find(video => video.channelName)?.channelName || source.name }
+    $set: { ...profileValues, sourceId, channelId: entries.find(entry => entry.channel_id)?.channel_id || '', channelName: source.name }
   }, { upsert: true, new: true }).lean();
   const ranked = rankVideos(videos, profile);
   const velocities = videos.map(video => video.viewVelocityPerDay).filter(Number.isFinite).filter(value => value >= 0);
@@ -547,7 +558,7 @@ async function processAdaptiveChannel(source, entries, { trending = false } = {}
     viewSurgeDetectedAt: surges.some(item => item.youtubeId === video.youtubeId) ? seenAt : null,
     surgeThresholdPerDay: surgeThreshold
   } })));
-  const entriesById = new Map(entries.map(entry => [videoId(entry), entry])); const queueSelection = new Map();
+  const queueSelection = new Map();
   let detectedForQueue = ranked.recent.length + ranked.engagement.length;
   if (trending) {
     const dailyCapacity = profile.projectedUploadsNext15Days || 0;
@@ -563,13 +574,12 @@ async function processAdaptiveChannel(source, entries, { trending = false } = {}
     const entry = entriesById.get(id);
     const item = videos.find(video => video.youtubeId === id);
     if (!entry || !item) continue;
-    const keywordResult = findMatches(source, entry, entry.description || item.description || '');
+    const keywordResult = findMatches(source, entry, entry.description || '');
     const rejectionReason = keywordResult.rejectionReason;
     if (!keywordResult.accepted) {
       rejectedSelections.set(id, rejectionReason || 'Did not match keyword rules');
-      await AdaptiveVideo.updateOne({ sourceId, youtubeId: id }, { $set: { rejectionReason: rejectionReason || 'Did not match keyword rules', matchedKeywords: [] } });
       queueSelection.delete(id);
-    } else await AdaptiveVideo.updateOne({ sourceId, youtubeId: id }, { $set: { rejectionReason: '', matchedKeywords: keywordResult.matches } });
+    }
   }
   const annotate = list => list.map(item => ({ ...item, accepted: !rejectedSelections.has(item.youtubeId), rejectionReason: rejectedSelections.get(item.youtubeId) || '', matchedKeywords: entriesById.has(item.youtubeId) ? findMatches(source, entriesById.get(item.youtubeId)).matches : [] }));
   let newQueueEntries = 0;
@@ -596,7 +606,7 @@ async function processAdaptiveChannel(source, entries, { trending = false } = {}
   const scannedVideos = videos.map(item => {
     const id = item.youtubeId; const entry = entriesById.get(id); const rejectionReason = rejectedSelections.get(id) || '';
     const selected = queueSelection.has(id);
-    return { youtubeId: id, title: entry?.title || item.title || '', url: entry ? videoUrl(entry, id) : item.videoUrl || `https://www.youtube.com/watch?v=${id}`, thumbnail: entry?.thumbnail || entry?.thumbnails?.at(-1)?.url || item.thumbnail || '', result: rejectionReason ? 'KEYWORD_REJECTED' : selected ? 'MATCHED' : 'SKIPPED', rejectionReason: rejectionReason || (selected ? '' : 'Not selected by discovery ranking or surge threshold'), matchedKeywords: selected ? (queueSelection.get(id) || []) : [] };
+    return { youtubeId: id, title: entry?.title || id, url: entry ? videoUrl(entry, id) : `https://www.youtube.com/watch?v=${id}`, thumbnail: entry?.thumbnail || entry?.thumbnails?.at(-1)?.url || '', result: rejectionReason ? 'KEYWORD_REJECTED' : selected ? 'MATCHED' : 'SKIPPED', rejectionReason: rejectionReason || (selected ? '' : 'Not selected by discovery ranking or surge threshold'), matchedKeywords: selected ? (queueSelection.get(id) || []) : [] };
   });
   return { inspected: videos.length, matched: detectedForQueue, rejected: rejectedSelections.size, queued: newQueueEntries, viewSurges: surges.length, projectedUploadsNext15Days: profile.projectedUploadsNext15Days, scannedVideos };
 }
@@ -614,10 +624,9 @@ async function processDailyTopVideos(source, entries) {
     const comments = optionalNumber(entry.comment_count);
     const engagementRate = views > 0 && likes !== null && comments !== null ? ((likes + comments) / views) * 100 : null;
     await AdaptiveVideo.updateOne({ sourceId: source._id, youtubeId: id }, { $set: {
-      sourceId: source._id, youtubeId: id, channelId: entry.channel_id || '', channelName: entry.channel || source.name,
-      title: entry.title || '', description: entry.description || '', thumbnail: entry.thumbnail || entry.thumbnails?.at(-1)?.url || '',
-      videoUrl: videoUrl(entry, id), publishedAt, duration: optionalNumber(entry.duration), contentType: entry._adaptiveContentType || 'video',
-      views, likes, comments, engagementRate, engagementIncomplete: engagementRate === null, statsUpdatedAt: now
+      sourceId: source._id, youtubeId: id,
+      publishedAt, contentType: entry._adaptiveContentType || 'video',
+      views, likes, comments
     } }, { upsert: true });
     const capturedAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
     await VideoStatsHistory.updateOne({ sourceId: source._id, youtubeId: id, capturedAt }, {
@@ -698,7 +707,7 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
       const adaptiveResult = dailyTop ? await processDailyTopVideos(source, candidates) : await processAdaptiveChannel(source, candidates, { trending });
       inspected = adaptiveResult.inspected; matched = adaptiveResult.matched; rejected = adaptiveResult.rejected || 0;
       if (adaptiveResult.scannedVideos?.length) {
-        await ScannedVideoHistory.insertMany(adaptiveResult.scannedVideos.map(item => ({ ...item, scanId: history._id, sourceId: source._id, scannedAt: startedAt })), { ordered: false });
+        await ScannedVideoHistory.insertMany(adaptiveResult.scannedVideos.map(item => scannedVideoHistoryRecord(item, source._id, startedAt)), { ordered: false });
         scannedVideosSaved = true;
       }
       if (adaptiveResult.error) errors.push(`Gemini: ${adaptiveResult.error.message}`);
@@ -795,7 +804,7 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
       }
     }
     const completedAt = new Date();
-    if (scannedVideos.length) { await ScannedVideoHistory.insertMany(scannedVideos, { ordered: false }); scannedVideosSaved = true; }
+    if (scannedVideos.length) { await ScannedVideoHistory.insertMany(scannedVideos.map(item => scannedVideoHistoryRecord(item, source._id, startedAt)), { ordered: false }); scannedVideosSaved = true; }
     await Source.updateOne({ _id: source._id }, { $set: { lastScannedAt: completedAt, ...(nextScanCursor ? { scanCursorVideoId: nextScanCursor } : {}) } });
     await ScanHistory.updateOne({ _id: history._id }, { $set: { completedAt, inspected, matched, rejected, errorCount: errors.length, errorDetails: errors, status: errors.length ? (inspected ? 'PARTIAL' : 'FAILED') : 'COMPLETED' } });
     await ScanCheckpoint.deleteMany({ sourceId: source._id });
@@ -803,7 +812,7 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
     return { sourceId: sourceKey, inspected, matched, rejected, errors: errors.length };
   } catch (err) {
     errors.push(err.message);
-    if (scannedVideos.length && !scannedVideosSaved) await ScannedVideoHistory.insertMany(scannedVideos, { ordered: false }).catch(() => {});
+    if (scannedVideos.length && !scannedVideosSaved) await ScannedVideoHistory.insertMany(scannedVideos.map(item => scannedVideoHistoryRecord(item, source._id, startedAt)), { ordered: false }).catch(() => {});
     const completedAt = new Date();
     await Source.updateOne({ _id: source._id }, { $set: { lastScannedAt: completedAt } }).catch(() => {});
     await ScanHistory.updateOne({ _id: history._id }, { $set: { completedAt, inspected, matched, rejected, errorCount: errors.length, errorDetails: errors, status: 'FAILED' } });
@@ -850,7 +859,25 @@ async function migrateLegacyThumbnailSetting() {
   await Source.collection.updateMany({ thumbnailOcrEnabled: true }, { $set: { thumbnailGeminiEnabled: true }, $unset: { thumbnailOcrEnabled: 1 } });
   await Source.collection.updateMany({ thumbnailOcrEnabled: { $exists: true } }, { $unset: { thumbnailOcrEnabled: 1 } });
 }
-module.exports = { scanAll, scanOne, runYtDlp, findMatches, migrateLegacyThumbnailSetting, processPendingGemini, LIMIT };
+async function compactAdaptiveVideoStorage() {
+  const obsoleteFields = ['description', 'channelId', 'channelName', 'videoUrl', 'duration', 'engagementIncomplete', 'statsUpdatedAt', 'createdAt', 'updatedAt', 'title', 'thumbnail', 'rejectionReason', 'matchedKeywords', 'engagementRate'];
+  const result = await AdaptiveVideo.collection.updateMany(
+    { $or: obsoleteFields.map(field => ({ [field]: { $exists: true } })) },
+    { $unset: Object.fromEntries(obsoleteFields.map(field => [field, ''])) }
+  );
+  logger.info('adaptive_video_storage_compacted', { documentsUpdated: result.modifiedCount, obsoleteFields: obsoleteFields.length });
+  return result.modifiedCount;
+}
+async function compactScannedVideoHistoryStorage() {
+  const obsoleteFields = ['scanId', 'title', 'url', 'thumbnail', 'rejectionReason', 'matchedKeywords', 'createdAt', 'updatedAt'];
+  const result = await ScannedVideoHistory.collection.updateMany(
+    { $or: obsoleteFields.map(field => ({ [field]: { $exists: true } })) },
+    { $unset: Object.fromEntries(obsoleteFields.map(field => [field, ''])) }
+  );
+  logger.info('scanned_video_history_storage_compacted', { documentsUpdated: result.modifiedCount, obsoleteFields: obsoleteFields.length });
+  return result.modifiedCount;
+}
+module.exports = { scanAll, scanOne, runYtDlp, findMatches, migrateLegacyThumbnailSetting, compactAdaptiveVideoStorage, compactScannedVideoHistoryStorage, processPendingGemini, LIMIT };
 if (require.main === module) {
   require('dotenv').config();
   const { connectDB } = require('./db');

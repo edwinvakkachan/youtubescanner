@@ -87,11 +87,9 @@ historySchema.index({ startedAt: -1 });
 historySchema.index({ startedAt: 1 }, { expireAfterSeconds: logRetentionDays * 86400 });
 
 const scannedVideoHistorySchema = new Schema({
-  scanId: { type: Schema.Types.ObjectId, required: true }, sourceId: { type: Schema.Types.ObjectId, required: true },
-  youtubeId: { type: String, required: true }, title: { type: String, default: '' }, url: { type: String, default: '' }, thumbnail: { type: String, default: '' },
-  scannedAt: { type: Date, required: true }, result: { type: String, enum: ['MATCHED', 'KEYWORD_REJECTED', 'GEMINI_REJECTED', 'ERROR', 'SKIPPED'], required: true },
-  rejectionReason: { type: String, default: '' }, matchedKeywords: { type: [String], default: [] }
-}, { timestamps: true, collection: 'scanned_video_history' });
+  sourceId: { type: Schema.Types.ObjectId, required: true }, youtubeId: { type: String, required: true },
+  scannedAt: { type: Date, required: true }, result: { type: String, enum: ['MATCHED', 'KEYWORD_REJECTED', 'GEMINI_REJECTED', 'ERROR', 'SKIPPED'], required: true }
+}, { timestamps: false, collection: 'scanned_video_history' });
 
 // Metadata received before a yt-dlp timeout is retained so the next scan can
 // continue the same batch. Store entries separately to avoid MongoDB's 16 MB
@@ -105,7 +103,6 @@ const scanCheckpointSchema = new Schema({
 scanCheckpointSchema.index({ sourceId: 1, position: 1 });
 scanCheckpointSchema.index({ sourceId: 1, youtubeId: 1 }, { unique: true });
 scannedVideoHistorySchema.index({ sourceId: 1, scannedAt: -1 });
-scannedVideoHistorySchema.index({ scanId: 1, scannedAt: -1 });
 scannedVideoHistorySchema.index({ scannedAt: 1 }, { expireAfterSeconds: logRetentionDays * 86400 });
 
 const geminiPendingVideoSchema = new Schema({
@@ -125,17 +122,14 @@ const scannerSettingsSchema = new Schema({
 
 const adaptiveVideoSchema = new Schema({
   sourceId: { type: Schema.Types.ObjectId, required: true }, youtubeId: { type: String, required: true },
-  channelId: { type: String, default: '' }, channelName: { type: String, default: '' }, title: { type: String, default: '' },
-  description: { type: String, default: '' }, thumbnail: { type: String, default: '' }, videoUrl: { type: String, default: '' },
-  publishedAt: { type: Date, required: true }, duration: { type: Number, default: null },
+  publishedAt: { type: Date, required: true },
   contentType: { type: String, enum: ['video', 'short'], default: 'video' },
   views: { type: Number, default: null }, likes: { type: Number, default: null }, comments: { type: Number, default: null },
-  engagementRate: { type: Number, default: null }, engagementIncomplete: { type: Boolean, default: true },
-  statsUpdatedAt: { type: Date, default: null }, lastDailyViewGrowth: { type: Number, default: null },
+  lastDailyViewGrowth: { type: Number, default: null },
   lastDailyLikeGrowth: { type: Number, default: null }, viewSurge: { type: Boolean, default: false },
   viewSurgeDetectedAt: { type: Date, default: null }, viewVelocityPerDay: { type: Number, default: null },
-  surgeThresholdPerDay: { type: Number, default: null }, rejectionReason: { type: String, default: '' }, matchedKeywords: { type: [String], default: [] }
-}, { timestamps: true, collection: 'adaptive_channel_videos' });
+  surgeThresholdPerDay: { type: Number, default: null }
+}, { timestamps: false, collection: 'adaptive_channel_videos' });
 adaptiveVideoSchema.index({ sourceId: 1, youtubeId: 1 }, { unique: true });
 adaptiveVideoSchema.index({ sourceId: 1, publishedAt: -1 });
 
