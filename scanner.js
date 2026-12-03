@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { connectDB } = require('./db');
-const { Source, QueuedVideo, ScanHistory, ScannedVideoHistory, GeminiPendingVideo, AdaptiveVideo, ChannelProfile, ChannelRanking, VideoStatsHistory } = require('./models');
+const { Source, QueuedVideo, ScanHistory, ScannedVideoHistory, ScanCheckpoint, GeminiPendingVideo, AdaptiveVideo, ChannelProfile, ChannelRanking, VideoStatsHistory } = require('./models');
 const logger = require('./logger');
 const imagekit = require('./imagekit');
 const { compileSafeRegex } = require('./keyword-search');
@@ -21,14 +21,17 @@ const keywordRegexCache = new WeakMap();
 let activeAll = false;
 const activeSources = new Set();
 
-function runYtDlp(source, limit, stopAfterVideoId = '') {
+function runYtDlp(source, limit, stopAfterVideoId = '', checkpoint = []) {
   return new Promise((resolve, reject) => {
     const executable = process.env.YT_DLP_PATH || 'yt-dlp';
     const args = ['--dump-json', '--lazy-playlist'];
-    if (!stopAfterVideoId) args.push('--playlist-end', String(limit));
+    const offset = checkpoint.length;
+    if (offset) args.push('--playlist-items', `${offset + 1}:${stopAfterVideoId ? '' : limit}`);
+    else if (!stopAfterVideoId) args.push('--playlist-end', String(limit));
     args.push('--retries', '3', '--extractor-retries', '3', '--socket-timeout', '30', '--ignore-errors', '--no-warnings', '--skip-download', source.url);
     const child = spawn(executable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    const entries = [];
+    const entries = checkpoint.map(item => item.metadata);
+    let checkpointWrites = Promise.resolve();
     let stderr = ''; let settled = false; let parseErrors = 0; let timedOut = false; let cursorIndex = -1;
     const timeout = setTimeout(() => { timedOut = true; logger.warn('ytdlp_process_timeout', { sourceId: String(source._id), sourceName: source.name, timeoutMinutes: YT_DLP_TIMEOUT_MINUTES, metadataEntriesReceived: entries.length }); child.kill(); }, YT_DLP_TIMEOUT_MS);
     const heartbeat = setInterval(() => logger.info('ytdlp_process_still_running', { sourceId: String(source._id), sourceName: source.name, elapsedSeconds: Math.floor((Date.now() - startedAt) / 1000), metadataEntriesReceived: entries.length, targetEntries: limit }), 30000);
@@ -40,6 +43,13 @@ function runYtDlp(source, limit, stopAfterVideoId = '') {
       try {
         const entry = JSON.parse(line);
         entries.push(entry);
+        const position = entries.length - 1;
+        const checkpointVideoId = videoId(entry);
+        if (checkpointVideoId) checkpointWrites = checkpointWrites.then(() => ScanCheckpoint.updateOne(
+          { sourceId: source._id, youtubeId: checkpointVideoId },
+          { $set: { sourceId: source._id, batchId: String(source._id), position, youtubeId: checkpointVideoId, metadata: entry } },
+          { upsert: true }
+        ));
         logger.info('ytdlp_video_metadata_received', { sourceId: String(source._id), sourceName: source.name, videoNumber: entries.length, videoId: entry.id || null, title: String(entry.title || '').slice(0, 180), uploadDate: entry.upload_date || null, durationSeconds: entry.duration ?? null });
         if (stopAfterVideoId && cursorIndex < 0 && videoId(entry) === stopAfterVideoId) {
           cursorIndex = entries.length - 1;
@@ -60,11 +70,13 @@ function runYtDlp(source, limit, stopAfterVideoId = '') {
       clearTimeout(timeout); clearInterval(heartbeat);
       if (settled) return;
       settled = true;
+      checkpointWrites.then(() => {
       if (timedOut) return reject(new Error(`yt-dlp timed out after ${YT_DLP_TIMEOUT_MINUTES} minutes`));
       if (code !== 0 && entries.length) logger.warn('ytdlp_partial_exit', { sourceId: String(source._id), sourceName: source.name, exitCode: code, metadataEntriesReceived: entries.length, stderr: stderr.trim().slice(-2000) });
       if (code !== 0 && !entries.length) return reject(new Error((stderr.trim() || `yt-dlp exited ${code}`).slice(-2000)));
       logger.info('ytdlp_process_finished', { sourceId: String(source._id), sourceName: source.name, exitCode: code, metadataEntriesReceived: entries.length, invalidLines: parseErrors, durationMs: Date.now() - startedAt });
       resolve(entries);
+      }).catch(reject);
     });
   });
 }
@@ -683,7 +695,8 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
     // than that boundary; never walk into the older archive just because a
     // channel has no new uploads.
     const savedCursor = source.scanCursorVideoId || '';
-    const feed = await runYtDlp(source, limit, savedCursor);
+    const checkpoint = await ScanCheckpoint.find({ sourceId: source._id }).sort({ position: 1 }).lean();
+    const feed = await runYtDlp(source, limit, savedCursor, checkpoint);
     const cursorIndex = savedCursor ? feed.findIndex(entry => videoId(entry) === savedCursor) : -1;
     const cursorFound = !savedCursor || cursorIndex >= 0;
     let entries;
@@ -766,6 +779,7 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
     if (scannedVideos.length) { await ScannedVideoHistory.insertMany(scannedVideos, { ordered: false }); scannedVideosSaved = true; }
     await Source.updateOne({ _id: source._id }, { $set: { lastScannedAt: completedAt, ...(nextScanCursor ? { scanCursorVideoId: nextScanCursor } : {}) } });
     await ScanHistory.updateOne({ _id: history._id }, { $set: { completedAt, inspected, matched, rejected, errorCount: errors.length, errorDetails: errors, status: errors.length ? (inspected ? 'PARTIAL' : 'FAILED') : 'COMPLETED' } });
+    await ScanCheckpoint.deleteMany({ sourceId: source._id });
     logger.info('source_scan_completed', { sourceId: sourceKey, sourceName: source.name, status: errors.length ? (inspected ? 'PARTIAL' : 'FAILED') : 'COMPLETED', inspected, matched, rejected, thumbnailGeminiAttempted: geminiAttempted, thumbnailGeminiSkipped: geminiResults.skippedIds.size, geminiLastScannedVideoId: source.geminiLastScannedVideoId || null, errors: errors.length, durationMs: completedAt.getTime() - startedAt.getTime() });
     return { sourceId: sourceKey, inspected, matched, rejected, errors: errors.length };
   } catch (err) {

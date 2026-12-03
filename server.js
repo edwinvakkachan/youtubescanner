@@ -384,9 +384,9 @@ async function start() {
   logger.info('server_starting', { port: Number(process.env.PORT || 3000), logLevel: process.env.LOG_LEVEL || 'info' });
   await connectDB();
   logger.info('mongodb_connected');
-  await Promise.all([Source.init(), QueuedVideo.init(), ScanHistory.init(), ScannedVideoHistory.init(), GeminiPendingVideo.init(), ScannerSettings.init(), AdaptiveVideo.init(), ChannelProfile.init(), ChannelRanking.init(), VideoStatsHistory.init()]);
+  await Promise.all([Source.init(), QueuedVideo.init(), ScanHistory.init(), ScannedVideoHistory.init(), ScanCheckpoint.init(), GeminiPendingVideo.init(), ScannerSettings.init(), AdaptiveVideo.init(), ChannelProfile.init(), ChannelRanking.init(), VideoStatsHistory.init()]);
   await scanner.migrateLegacyThumbnailSetting();
-  logger.info('mongodb_indexes_ready', { collections: ['sources', 'youtube_queue', 'scan_history', 'scanned_video_history', 'gemini_pending_videos', 'scanner_settings'] });
+  logger.info('mongodb_indexes_ready', { collections: ['sources', 'youtube_queue', 'scan_history', 'scanned_video_history', 'scan_checkpoints', 'gemini_pending_videos', 'scanner_settings'] });
   const approvalHoldback = await QueuedVideo.updateMany({ status: 'PENDING', approvalStatus: { $ne: 'APPROVED' } }, { $set: { status: 'AWAITING_APPROVAL' } });
   if (approvalHoldback.modifiedCount) logger.warn('unapproved_queue_items_held_back', { movedToAwaitingApproval: approvalHoldback.modifiedCount });
   const port = Number(process.env.PORT || 3000);

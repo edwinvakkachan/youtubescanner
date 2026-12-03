@@ -90,6 +90,19 @@ const scannedVideoHistorySchema = new Schema({
   scannedAt: { type: Date, required: true }, result: { type: String, enum: ['MATCHED', 'KEYWORD_REJECTED', 'GEMINI_REJECTED', 'ERROR', 'SKIPPED'], required: true },
   rejectionReason: { type: String, default: '' }, matchedKeywords: { type: [String], default: [] }
 }, { timestamps: true, collection: 'scanned_video_history' });
+
+// Metadata received before a yt-dlp timeout is retained so the next scan can
+// continue the same batch. Store entries separately to avoid MongoDB's 16 MB
+// document limit for large channel feeds.
+const scanCheckpointSchema = new Schema({
+  sourceId: { type: Schema.Types.ObjectId, required: true },
+  batchId: { type: String, required: true },
+  position: { type: Number, required: true },
+  youtubeId: { type: String, required: true },
+  metadata: { type: Schema.Types.Mixed, required: true }
+}, { timestamps: true, collection: 'scan_checkpoints' });
+scanCheckpointSchema.index({ sourceId: 1, batchId: 1, position: 1 });
+scanCheckpointSchema.index({ sourceId: 1, youtubeId: 1 }, { unique: true });
 scannedVideoHistorySchema.index({ sourceId: 1, scannedAt: -1 });
 scannedVideoHistorySchema.index({ scanId: 1, scannedAt: -1 });
 
@@ -156,6 +169,7 @@ module.exports = {
   QueuedVideo: mongoose.models.QueuedVideo || mongoose.model('QueuedVideo', queueSchema, 'youtube_queue'),
   ScanHistory: mongoose.models.ScanHistory || mongoose.model('ScanHistory', historySchema, 'scan_history'),
   ScannedVideoHistory: mongoose.models.ScannedVideoHistory || mongoose.model('ScannedVideoHistory', scannedVideoHistorySchema, 'scanned_video_history'),
+  ScanCheckpoint: mongoose.models.ScanCheckpoint || mongoose.model('ScanCheckpoint', scanCheckpointSchema, 'scan_checkpoints'),
   GeminiPendingVideo: mongoose.models.GeminiPendingVideo || mongoose.model('GeminiPendingVideo', geminiPendingVideoSchema, 'gemini_pending_videos'),
   ScannerSettings: mongoose.models.ScannerSettings || mongoose.model('ScannerSettings', scannerSettingsSchema),
   AdaptiveVideo: mongoose.models.AdaptiveVideo || mongoose.model('AdaptiveVideo', adaptiveVideoSchema),
