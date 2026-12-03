@@ -2,6 +2,7 @@
 const mongoose = require('mongoose');
 const { Schema } = mongoose;
 const defaultVideosPerScan = Math.min(10000, Math.max(1, Number.parseInt(process.env.VIDEOS_PER_SOURCE || '50', 10) || 50));
+const logRetentionDays = Math.max(1, Number.parseInt(process.env.LOG_RETENTION_DAYS || '30', 10) || 30);
 const visualReferenceSchema = new Schema({
   fileId: { type: String, required: true },
   url: { type: String, required: true },
@@ -83,6 +84,7 @@ const historySchema = new Schema({
 }, { timestamps: true });
 historySchema.index({ sourceId: 1, startedAt: -1 });
 historySchema.index({ startedAt: -1 });
+historySchema.index({ startedAt: 1 }, { expireAfterSeconds: logRetentionDays * 86400 });
 
 const scannedVideoHistorySchema = new Schema({
   scanId: { type: Schema.Types.ObjectId, required: true }, sourceId: { type: Schema.Types.ObjectId, required: true },
@@ -105,6 +107,7 @@ scanCheckpointSchema.index({ sourceId: 1, batchId: 1, position: 1 });
 scanCheckpointSchema.index({ sourceId: 1, youtubeId: 1 }, { unique: true });
 scannedVideoHistorySchema.index({ sourceId: 1, scannedAt: -1 });
 scannedVideoHistorySchema.index({ scanId: 1, scannedAt: -1 });
+scannedVideoHistorySchema.index({ scannedAt: 1 }, { expireAfterSeconds: logRetentionDays * 86400 });
 
 const geminiPendingVideoSchema = new Schema({
   sourceId: { type: Schema.Types.ObjectId, required: true }, youtubeId: { type: String, required: true },
