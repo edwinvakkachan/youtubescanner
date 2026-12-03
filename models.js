@@ -98,12 +98,11 @@ const scannedVideoHistorySchema = new Schema({
 // document limit for large channel feeds.
 const scanCheckpointSchema = new Schema({
   sourceId: { type: Schema.Types.ObjectId, required: true },
-  batchId: { type: String, required: true },
   position: { type: Number, required: true },
   youtubeId: { type: String, required: true },
   metadata: { type: Schema.Types.Mixed, required: true }
-}, { timestamps: true, collection: 'scan_checkpoints' });
-scanCheckpointSchema.index({ sourceId: 1, batchId: 1, position: 1 });
+}, { collection: 'scan_checkpoints' });
+scanCheckpointSchema.index({ sourceId: 1, position: 1 });
 scanCheckpointSchema.index({ sourceId: 1, youtubeId: 1 }, { unique: true });
 scannedVideoHistorySchema.index({ sourceId: 1, scannedAt: -1 });
 scannedVideoHistorySchema.index({ scanId: 1, scannedAt: -1 });

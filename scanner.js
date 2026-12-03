@@ -47,7 +47,15 @@ function runYtDlp(source, limit, stopAfterVideoId = '', checkpoint = []) {
         const checkpointVideoId = videoId(entry);
         if (checkpointVideoId) checkpointWrites = checkpointWrites.then(() => ScanCheckpoint.updateOne(
           { sourceId: source._id, youtubeId: checkpointVideoId },
-          { $set: { sourceId: source._id, batchId: String(source._id), position, youtubeId: checkpointVideoId, metadata: entry } },
+          {
+            $set: {
+              sourceId: source._id,
+              position,
+              youtubeId: checkpointVideoId,
+              metadata: checkpointMetadata(entry, checkpointVideoId)
+            },
+            $unset: { batchId: 1, createdAt: 1, updatedAt: 1 }
+          },
           { upsert: true }
         ));
         logger.info('ytdlp_video_metadata_received', { sourceId: String(source._id), sourceName: source.name, videoNumber: entries.length, videoId: entry.id || null, title: String(entry.title || '').slice(0, 180), uploadDate: entry.upload_date || null, durationSeconds: entry.duration ?? null });
@@ -79,6 +87,17 @@ function runYtDlp(source, limit, stopAfterVideoId = '', checkpoint = []) {
       }).catch(reject);
     });
   });
+}
+function checkpointMetadata(entry, id) {
+  return {
+    id,
+    title: entry.title || '',
+    description: entry.description || '',
+    thumbnail: entry.thumbnail || (Array.isArray(entry.thumbnails) && entry.thumbnails.at(-1)?.url) || '',
+    upload_date: entry.upload_date || '',
+    release_date: entry.release_date || '',
+    duration: Number.isFinite(entry.duration) ? entry.duration : null
+  };
 }
 function getAdaptiveFeedUrls(url) {
   const parsed = new URL(url);
