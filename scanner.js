@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { connectDB } = require('./db');
-const { Source, QueuedVideo, ScanHistory, ScannedVideoHistory, ScanCheckpoint, GeminiPendingVideo, AdaptiveVideo, ChannelProfile, ChannelRanking, VideoStatsHistory } = require('./models');
+const { Source, QueuedVideo, ScanHistory, ScannedVideoHistory, ScanCheckpoint, GeminiPendingVideo, AdaptiveVideo, ChannelProfile, ChannelRanking, VideoStatsHistory, ScanCoordinator } = require('./models');
 const logger = require('./logger');
 const imagekit = require('./imagekit');
 const { compileSafeRegex } = require('./keyword-search');
@@ -18,8 +18,35 @@ const YT_DLP_TIMEOUT_MINUTES = Math.min(180, Math.max(5, Number.parseInt(process
 const YT_DLP_TIMEOUT_MS = YT_DLP_TIMEOUT_MINUTES * 60 * 1000;
 const PRIORITY_RANK = { HIGH: 1, NORMAL: 2, LOW: 3 };
 const keywordRegexCache = new WeakMap();
-let activeAll = false;
 const activeSources = new Set();
+
+const GLOBAL_SCAN_LEASE_MS = 6 * 60 * 1000;
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function withGlobalScanLock(run) {
+  const lockToken = randomUUID();
+  try { await ScanCoordinator.updateOne({ _id: 'global' }, { $setOnInsert: { lockToken: null, lockUntil: null } }, { upsert: true }); }
+  catch (error) { if (error.code !== 11000) throw error; }
+  while (true) {
+    const now = new Date();
+    const lock = await ScanCoordinator.findOneAndUpdate(
+      { _id: 'global', $or: [{ lockUntil: null }, { lockUntil: { $lte: now } }] },
+      { $set: { lockToken, lockUntil: new Date(now.getTime() + GLOBAL_SCAN_LEASE_MS) } },
+      { new: true }
+    );
+    if (lock) break;
+    await sleep(1000 + Math.floor(Math.random() * 500));
+  }
+  const heartbeat = setInterval(() => {
+    ScanCoordinator.updateOne({ _id: 'global', lockToken }, { $set: { lockUntil: new Date(Date.now() + GLOBAL_SCAN_LEASE_MS) } })
+      .catch(error => logger.warn('global_scan_lock_heartbeat_failed', { message: error.message }));
+  }, 60_000);
+  try { return await run(); }
+  finally {
+    clearInterval(heartbeat);
+    await ScanCoordinator.updateOne({ _id: 'global', lockToken }, { $set: { lockToken: null, lockUntil: null } }).catch(error => logger.warn('global_scan_lock_release_failed', { message: error.message }));
+  }
+}
 
 function runYtDlp(source, limit, stopAfterVideoId = '', checkpoint = []) {
   return new Promise((resolve, reject) => {
@@ -825,10 +852,7 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
     await Source.updateOne({ _id: source._id, scanLockToken: lockToken }, { $set: { scanLockUntil: null, scanLockToken: null } }).catch(() => {});
   }
 }
-async function scanAll() {
-  if (activeAll) throw new Error('A full scan is already running');
-  activeAll = true;
-  try {
+async function scanAllUnlocked() {
     await migrateLegacyThumbnailSetting();
     const adaptiveDueAt = new Date(Date.now() - 24 * 3600000);
     const sources = await Source.find({ enabled: true, $or: [
@@ -845,9 +869,9 @@ async function scanAll() {
     }
     logger.info('full_scan_completed', { sourceCount: results.length, scanned: results.filter(item => !item.skipped).length, skipped: results.filter(item => item.skipped).length });
     return results;
-  } finally { activeAll = false; }
 }
-async function scanOne(id) {
+async function scanAll() { return withGlobalScanLock(scanAllUnlocked); }
+async function scanOneUnlocked(id) {
   await migrateLegacyThumbnailSetting();
   const source = await Source.findById(id).lean();
   if (!source) { const err = new Error('Source not found'); err.status = 404; throw err; }
@@ -855,6 +879,7 @@ async function scanOne(id) {
   await processPendingGemini(source);
   return scanSource(source, { forceAdaptive: true });
 }
+async function scanOne(id) { return withGlobalScanLock(() => scanOneUnlocked(id)); }
 async function migrateLegacyThumbnailSetting() {
   await Source.collection.updateMany({ thumbnailOcrEnabled: true }, { $set: { thumbnailGeminiEnabled: true }, $unset: { thumbnailOcrEnabled: 1 } });
   await Source.collection.updateMany({ thumbnailOcrEnabled: { $exists: true } }, { $unset: { thumbnailOcrEnabled: 1 } });

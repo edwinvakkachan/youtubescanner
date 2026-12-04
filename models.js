@@ -120,6 +120,12 @@ const scannerSettingsSchema = new Schema({
   scanIntervalMinutes: { type: Number, default: 360, min: 1, max: 10080 }
 }, { timestamps: true, collection: 'scanner_settings' });
 
+const scanCoordinatorSchema = new Schema({
+  _id: { type: String, default: 'global' },
+  lockToken: { type: String, default: null },
+  lockUntil: { type: Date, default: null }
+}, { timestamps: true, collection: 'scan_coordinator' });
+
 const adaptiveVideoSchema = new Schema({
   sourceId: { type: Schema.Types.ObjectId, required: true }, youtubeId: { type: String, required: true },
   publishedAt: { type: Date, required: true },
@@ -168,6 +174,7 @@ module.exports = {
   ScanCheckpoint: mongoose.models.ScanCheckpoint || mongoose.model('ScanCheckpoint', scanCheckpointSchema, 'scan_checkpoints'),
   GeminiPendingVideo: mongoose.models.GeminiPendingVideo || mongoose.model('GeminiPendingVideo', geminiPendingVideoSchema, 'gemini_pending_videos'),
   ScannerSettings: mongoose.models.ScannerSettings || mongoose.model('ScannerSettings', scannerSettingsSchema),
+  ScanCoordinator: mongoose.models.ScanCoordinator || mongoose.model('ScanCoordinator', scanCoordinatorSchema, 'scan_coordinator'),
   AdaptiveVideo: mongoose.models.AdaptiveVideo || mongoose.model('AdaptiveVideo', adaptiveVideoSchema),
   ChannelProfile: mongoose.models.ChannelProfile || mongoose.model('ChannelProfile', channelProfileSchema),
   ChannelRanking: mongoose.models.ChannelRanking || mongoose.model('ChannelRanking', channelRankingSchema),
