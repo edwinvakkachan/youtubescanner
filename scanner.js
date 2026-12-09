@@ -156,6 +156,14 @@ function entryPublishedAt(entry) {
   const date = Date.parse(dateValue);
   return Number.isFinite(date) ? new Date(date) : null;
 }
+function monthsAgoDate(months, from = new Date()) {
+  const year = from.getUTCFullYear();
+  const month = from.getUTCMonth() - months;
+  const day = from.getUTCDate();
+  const targetMonthStart = new Date(Date.UTC(year, month, 1));
+  const lastDay = new Date(Date.UTC(targetMonthStart.getUTCFullYear(), targetMonthStart.getUTCMonth() + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(targetMonthStart.getUTCFullYear(), targetMonthStart.getUTCMonth(), Math.min(day, lastDay), from.getUTCHours(), from.getUTCMinutes(), from.getUTCSeconds(), from.getUTCMilliseconds()));
+}
 function runAdaptiveFeed(source, url, contentType, target, cutoffDate) {
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
@@ -172,7 +180,10 @@ function runAdaptiveFeed(source, url, contentType, target, cutoffDate) {
       if (!line.trim() || stopReason) return;
       try {
         const entry = JSON.parse(line); const publishedAt = entryPublishedAt(entry);
-        if (cutoffDate && publishedAt && publishedAt < cutoffDate) { stopReason = 'lookback-boundary'; child.kill(); return; }
+        if (cutoffDate && (!publishedAt || publishedAt < cutoffDate)) {
+          if (publishedAt) { stopReason = 'lookback-boundary'; child.kill(); }
+          return;
+        }
         if (publishedAt && publishedAt <= new Date() && videoId(entry)) {
           entry._adaptivePublishedAt = publishedAt;
           entry._adaptiveContentType = contentType;
@@ -203,7 +214,7 @@ function runAdaptiveFeed(source, url, contentType, target, cutoffDate) {
   });
 }
 async function runAdaptiveDiscovery(source, { target = 30, lookbackDays = 90, tolerateEmptyFeeds = false } = {}) {
-  const cutoffDate = lookbackDays == null ? null : new Date(Date.now() - lookbackDays * 86400000);
+  const cutoffDate = lookbackDays == null ? null : lookbackDays === '3-months' ? monthsAgoDate(3) : new Date(Date.now() - lookbackDays * 86400000);
   const allFeeds = getAdaptiveFeedUrls(source.url).map((url, index) => ({ url, contentType: index === 0 ? 'video' : 'short' }));
   const contentType = ['BOTH', 'VIDEOS', 'SHORTS'].includes(source.adaptiveContentType) ? source.adaptiveContentType : 'BOTH';
   const feeds = contentType === 'VIDEOS' ? allFeeds.filter(feed => feed.contentType === 'video') : contentType === 'SHORTS' ? allFeeds.filter(feed => feed.contentType === 'short') : allFeeds;
@@ -571,7 +582,8 @@ async function processAdaptiveChannel(source, entries, { trending = false } = {}
       $set: { views, likes, comments, engagementRate }
     }, { upsert: true });
   }
-  const videos = await AdaptiveVideo.find({ sourceId, publishedAt: { $lte: now } }).sort({ publishedAt: -1 }).limit(trending ? 90 : 30).lean();
+  const publishedAtFilter = trending ? { $gte: monthsAgoDate(3, now), $lte: now } : { $lte: now };
+  const videos = await AdaptiveVideo.find({ sourceId, publishedAt: publishedAtFilter }).sort({ publishedAt: -1 }).limit(trending ? 90 : 30).lean();
   const entriesById = new Map(entries.map(entry => [videoId(entry), entry]));
   for (const video of videos) {
     const entry = entriesById.get(video.youtubeId);
@@ -784,7 +796,7 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
       }
       const trending = source.trendingDiscoveryEnabled === true;
       const dailyTop = source.dailyTopVideosEnabled === true;
-      const discovered = await runAdaptiveDiscovery(source, dailyTop ? { target: 90, lookbackDays: 7, tolerateEmptyFeeds: true } : trending ? { target: 90, lookbackDays: 90 } : {});
+      const discovered = await runAdaptiveDiscovery(source, dailyTop ? { target: 90, lookbackDays: 7, tolerateEmptyFeeds: true } : trending ? { target: 90, lookbackDays: '3-months' } : {});
       const durationRejected = discovered.filter(entry => !passesDurationFilter(source, entry));
       const candidates = discovered.filter(entry => passesDurationFilter(source, entry));
       const adaptiveResult = dailyTop ? await processDailyTopVideos(source, candidates) : await processAdaptiveChannel(source, candidates, { trending });
