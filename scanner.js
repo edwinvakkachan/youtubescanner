@@ -223,10 +223,10 @@ async function runAdaptiveDiscovery(source, { target = 30, lookbackDays = 90, to
     }
   }
   const byId = new Map();
-  for (const entry of candidates.sort((a, b) => b._adaptivePublishedAt - a._adaptivePublishedAt)) if (!byId.has(videoId(entry))) byId.set(videoId(entry), entry);
+  for (const entry of candidates.filter(entry => videoId(entry)).sort((a, b) => b._adaptivePublishedAt - a._adaptivePublishedAt)) if (!byId.has(videoId(entry))) byId.set(videoId(entry), entry);
   return [...byId.values()].slice(0, target);
 }
-function videoId(entry) { return entry.id || (entry.url && /^[\w-]{11}$/.test(entry.url) ? entry.url : null); }
+function videoId(entry) { return entry && typeof entry === 'object' ? entry.id || (entry.url && /^[\w-]{11}$/.test(entry.url) ? entry.url : null) : null; }
 function passesDurationFilter(source, entry) {
   if (entry.duration == null || entry.duration === '') return true;
   const duration = Number(entry.duration);
