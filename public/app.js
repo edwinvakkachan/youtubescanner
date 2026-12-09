@@ -205,6 +205,7 @@ function showSource(source = null) {
   form.elements.enabled.checked = source?.enabled ?? true;
   form.elements.autoApproveVideos.checked = source?.autoApproveVideos ?? false;
   form.elements.videosPerScan.value = source?.videosPerScan || 50;
+  form.elements.scanContentType.value = source?.scanContentType || 'VIDEOS';
   form.elements.adaptiveDiscoveryEnabled.checked = source?.adaptiveDiscoveryEnabled ?? false;
   form.elements.trendingDiscoveryEnabled.checked = source?.trendingDiscoveryEnabled ?? false;
   form.elements.dailyTopVideosEnabled.checked = source?.dailyTopVideosEnabled ?? false;
@@ -238,6 +239,7 @@ function showSource(source = null) {
   $('#dailyTopVideosCountField').hidden = form.elements.type.value !== 'channel' || !form.elements.dailyTopVideosEnabled.checked;
   $('#trendingDiscoveryHelp').hidden = form.elements.type.value !== 'channel';
   $('#adaptiveContentTypeField').hidden = form.elements.type.value !== 'channel' || !(form.elements.adaptiveDiscoveryEnabled.checked || form.elements.trendingDiscoveryEnabled.checked || form.elements.dailyTopVideosEnabled.checked);
+  $('#scanContentTypeField').hidden = form.elements.type.value !== 'channel';
   form.dataset.keywordSearchMode = form.elements.keywordSearchMode.value;
   form.elements.keywords.value = formatKeywordEntries(source?.keywords || [], form.elements.keywordSearchMode.value);
   form.elements.excludeKeywords.value = formatKeywordEntries(source?.excludeKeywords || [], form.elements.keywordSearchMode.value);
@@ -286,7 +288,7 @@ $('#removeVisualReference').addEventListener('click', async () => {
     toast('All reference images removed');
   } catch (err) { toast(err.message, true); }
 });
-$('#sourceForm').elements.type.addEventListener('change', e => { const form = e.currentTarget.form; $('#autoApproveField').hidden = e.target.value !== 'channel'; $('#adaptiveDiscoveryField').hidden = e.target.value !== 'channel'; $('#adaptiveDiscoveryHelp').hidden = e.target.value !== 'channel'; $('#trendingDiscoveryField').hidden = e.target.value !== 'channel'; $('#trendingDiscoveryHelp').hidden = e.target.value !== 'channel'; $('#dailyTopVideosField').hidden = e.target.value !== 'channel'; $('#dailyTopVideosHelp').hidden = e.target.value !== 'channel'; $('#dailyTopVideosCountField').hidden = e.target.value !== 'channel' || !form.elements.dailyTopVideosEnabled.checked; $('#adaptiveContentTypeField').hidden = e.target.value !== 'channel' || !(form.elements.adaptiveDiscoveryEnabled.checked || form.elements.trendingDiscoveryEnabled.checked || form.elements.dailyTopVideosEnabled.checked); });
+$('#sourceForm').elements.type.addEventListener('change', e => { const form = e.currentTarget.form; $('#autoApproveField').hidden = e.target.value !== 'channel'; $('#adaptiveDiscoveryField').hidden = e.target.value !== 'channel'; $('#adaptiveDiscoveryHelp').hidden = e.target.value !== 'channel'; $('#trendingDiscoveryField').hidden = e.target.value !== 'channel'; $('#trendingDiscoveryHelp').hidden = e.target.value !== 'channel'; $('#dailyTopVideosField').hidden = e.target.value !== 'channel'; $('#dailyTopVideosHelp').hidden = e.target.value !== 'channel'; $('#dailyTopVideosCountField').hidden = e.target.value !== 'channel' || !form.elements.dailyTopVideosEnabled.checked; $('#adaptiveContentTypeField').hidden = e.target.value !== 'channel' || !(form.elements.adaptiveDiscoveryEnabled.checked || form.elements.trendingDiscoveryEnabled.checked || form.elements.dailyTopVideosEnabled.checked); $('#scanContentTypeField').hidden = e.target.value !== 'channel'; });
 function splitWords(s) { return s.split(',').map(x => x.trim()).filter(Boolean); }
 function parseKeywordEntries(value, mode = 'TEXT') {
   return mode === 'REGEX' ? value.split(/\r?\n/).map(part => part.trim()).filter(Boolean) : splitWords(value);
@@ -399,7 +401,7 @@ $('#sourceForm').addEventListener('submit', async e => {
     trendingDiscoveryEnabled: f.elements.type.value === 'channel' && f.elements.trendingDiscoveryEnabled.checked,
     dailyTopVideosEnabled: f.elements.type.value === 'channel' && f.elements.dailyTopVideosEnabled.checked,
     dailyTopVideosCount: Number(f.elements.dailyTopVideosCount.value),
-    adaptiveContentType: f.elements.adaptiveContentType.value,
+    adaptiveContentType: f.elements.adaptiveContentType.value, scanContentType: f.elements.scanContentType.value,
     videosPerScan: Number(f.elements.videosPerScan.value), scanDescription: f.elements.scanDescription.checked || f.elements.generateNfo.checked,
     generateNfo: f.elements.generateNfo.checked, thumbnailGeminiEnabled: f.elements.thumbnailGeminiEnabled.checked,
     visualMatchEnabled: wantsVisualMatch && !images.length, visualMatchAutoApprove: f.elements.visualMatchAutoApprove.checked,

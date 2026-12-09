@@ -15,6 +15,7 @@ const sourceSchema = new Schema({
   url: { type: String, required: true, trim: true },
   type: { type: String, required: true, enum: ['channel', 'playlist', 'shorts'] },
   videosPerScan: { type: Number, default: defaultVideosPerScan, min: 1, max: 10000 },
+  scanContentType: { type: String, enum: ['VIDEOS', 'SHORTS', 'BOTH'], default: 'VIDEOS' },
   adaptiveDiscoveryEnabled: { type: Boolean, default: false },
   trendingDiscoveryEnabled: { type: Boolean, default: false },
   dailyTopVideosEnabled: { type: Boolean, default: false },

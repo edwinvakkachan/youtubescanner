@@ -48,14 +48,14 @@ async function withGlobalScanLock(run) {
   }
 }
 
-function runYtDlp(source, limit, stopAfterVideoId = '', checkpoint = []) {
+function runYtDlp(source, limit, stopAfterVideoId = '', checkpoint = [], url = source.url) {
   return new Promise((resolve, reject) => {
     const executable = process.env.YT_DLP_PATH || 'yt-dlp';
     const args = ['--dump-json', '--lazy-playlist'];
     const offset = checkpoint.length;
     if (offset) args.push('--playlist-items', `${offset + 1}:${stopAfterVideoId ? '' : limit}`);
     else if (!stopAfterVideoId) args.push('--playlist-end', String(limit));
-    args.push('--retries', '3', '--extractor-retries', '3', '--socket-timeout', '30', '--ignore-errors', '--no-warnings', '--skip-download', source.url);
+    args.push('--retries', '3', '--extractor-retries', '3', '--socket-timeout', '30', '--ignore-errors', '--no-warnings', '--skip-download', url);
     const child = spawn(executable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const entries = checkpoint.map(item => item.metadata);
     let checkpointWrites = Promise.resolve();
@@ -751,7 +751,20 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
     // channel has no new uploads.
     const savedCursor = source.scanCursorVideoId || '';
     const checkpoint = await ScanCheckpoint.find({ sourceId: source._id }).sort({ position: 1 }).lean();
-    const feed = await runYtDlp(source, limit, savedCursor, checkpoint);
+    const scanContentType = ['VIDEOS', 'SHORTS', 'BOTH'].includes(source.scanContentType) ? source.scanContentType : 'VIDEOS';
+    let feed;
+    if (source.type === 'channel' && scanContentType !== 'VIDEOS') {
+      const urls = getAdaptiveFeedUrls(source.url);
+      const selectedFeeds = scanContentType === 'SHORTS' ? [{ url: urls[1], type: 'shorts' }] : [{ url: urls[0], type: 'videos' }, { url: urls[1], type: 'shorts' }];
+      const combined = [];
+      for (const selected of selectedFeeds) combined.push(...await runYtDlp(source, limit, '', [], selected.url));
+      const unique = new Map();
+      for (const entry of combined) if (videoId(entry) && !unique.has(videoId(entry))) unique.set(videoId(entry), entry);
+      feed = [...unique.values()].sort((a, b) => (entryPublishedAt(b)?.getTime() || 0) - (entryPublishedAt(a)?.getTime() || 0)).slice(0, limit);
+      logger.info('normal_scan_content_feeds', { sourceId: sourceKey, sourceName: source.name, scanContentType, feedCount: selectedFeeds.length, uniqueEntries: unique.size, selectedCount: feed.length });
+    } else {
+      feed = await runYtDlp(source, limit, savedCursor, checkpoint);
+    }
     const cursorIndex = savedCursor ? feed.findIndex(entry => videoId(entry) === savedCursor) : -1;
     const cursorFound = !savedCursor || cursorIndex >= 0;
     let entries;

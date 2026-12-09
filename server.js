@@ -37,7 +37,7 @@ function cleanKeywords(value) {
 function sourceInput(body, partial = false) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw Object.assign(new Error('JSON object required'), { status: 400 });
   const out = {};
-  for (const key of ['name', 'url', 'type', 'matchMode', 'priority', 'enabled', 'autoApproveVideos', 'adaptiveDiscoveryEnabled', 'trendingDiscoveryEnabled', 'dailyTopVideosEnabled', 'dailyTopVideosCount', 'adaptiveContentType', 'visualMatchEnabled', 'visualMatchAutoApprove', 'visualMatchAction', 'keywordSearchMode', 'videosPerScan', 'scanDescription', 'generateNfo', 'thumbnailGeminiEnabled', 'keywords', 'excludeKeywords']) {
+  for (const key of ['name', 'url', 'type', 'matchMode', 'priority', 'enabled', 'autoApproveVideos', 'adaptiveDiscoveryEnabled', 'trendingDiscoveryEnabled', 'dailyTopVideosEnabled', 'dailyTopVideosCount', 'adaptiveContentType', 'scanContentType', 'visualMatchEnabled', 'visualMatchAutoApprove', 'visualMatchAction', 'keywordSearchMode', 'videosPerScan', 'scanDescription', 'generateNfo', 'thumbnailGeminiEnabled', 'keywords', 'excludeKeywords']) {
     if (!(key in body)) continue;
     const value = body[key];
     if (key === 'name') { if (typeof value !== 'string' || !value.trim() || value.length > 160) throw Object.assign(new Error('Name is required (max 160 chars)'), { status: 400 }); out.name = value.trim(); }
@@ -54,6 +54,7 @@ function sourceInput(body, partial = false) {
     else if (key === 'dailyTopVideosEnabled') { if (typeof value !== 'boolean') throw Object.assign(new Error('dailyTopVideosEnabled must be boolean'), { status: 400 }); out.dailyTopVideosEnabled = value; }
     else if (key === 'dailyTopVideosCount') { if (!Number.isInteger(value) || value < 1 || value > 10) throw Object.assign(new Error('dailyTopVideosCount must be an integer from 1 to 10'), { status: 400 }); out.dailyTopVideosCount = value; }
     else if (key === 'adaptiveContentType') { if (!['BOTH', 'VIDEOS', 'SHORTS'].includes(value)) throw Object.assign(new Error('adaptiveContentType must be BOTH, VIDEOS, or SHORTS'), { status: 400 }); out.adaptiveContentType = value; }
+    else if (key === 'scanContentType') { if (!['VIDEOS', 'SHORTS', 'BOTH'].includes(value)) throw Object.assign(new Error('scanContentType must be VIDEOS, SHORTS, or BOTH'), { status: 400 }); out.scanContentType = value; }
     else if (key === 'videosPerScan') { if (!Number.isInteger(value) || value < 1 || value > 10000) throw Object.assign(new Error('videosPerScan must be an integer from 1 to 10000'), { status: 400 }); out.videosPerScan = value; }
     else if (key === 'scanDescription' || key === 'generateNfo' || key === 'thumbnailGeminiEnabled' || key === 'visualMatchEnabled' || key === 'visualMatchAutoApprove') { if (typeof value !== 'boolean') throw Object.assign(new Error(`${key} must be boolean`), { status: 400 }); out[key] = value; }
     else out[key] = cleanKeywords(value);
