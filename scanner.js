@@ -172,9 +172,10 @@ function runAdaptiveFeed(source, url, contentType, target, cutoffDate) {
     if (cutoffDate) args.push('--dateafter', cutoffDate.toISOString().slice(0, 10).replace(/-/g, ''));
     args.push('--ignore-errors', '--no-warnings', '--skip-download', url);
     const child = spawn(executable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    const entries = []; let stderr = ''; let settled = false; let stopReason = ''; let timedOut = false;
+    const entries = []; let stderr = ''; let settled = false; let stopReason = ''; let timedOut = false; let idleTimer;
     const timeout = setTimeout(() => { timedOut = true; logger.warn('adaptive_ytdlp_feed_timeout', { sourceId: String(source._id), sourceName: source.name, contentType, timeoutMinutes: YT_DLP_TIMEOUT_MINUTES, candidates: entries.length, stderr: stderr.trim().slice(-1000) }); child.kill(); }, YT_DLP_TIMEOUT_MS);
     const heartbeat = setInterval(() => logger.info('adaptive_ytdlp_feed_still_running', { sourceId: String(source._id), sourceName: source.name, contentType, elapsedSeconds: Math.floor((Date.now() - startedAt) / 1000), candidates: entries.length, target }), 30000);
+    const clearTimers = () => { clearTimeout(timeout); clearInterval(heartbeat); clearTimeout(idleTimer); };
     const outputLines = readline.createInterface({ input: child.stdout });
     outputLines.on('line', line => {
       if (!line.trim() || stopReason) return;
@@ -194,15 +195,23 @@ function runAdaptiveFeed(source, url, contentType, target, cutoffDate) {
           entries.push(entry);
           logger.debug('adaptive_candidate_discovered', { sourceId: String(source._id), sourceName: source.name, youtubeId: videoId(entry), contentType, publishedAt: publishedAt.toISOString(), candidates: entries.length, target });
           if (entries.length >= target) { stopReason = 'candidate-target'; child.kill(); }
+          else {
+            clearTimeout(idleTimer);
+            idleTimer = setTimeout(() => {
+              stopReason = 'candidate-feed-idle';
+              logger.info('adaptive_feed_candidate_idle', { sourceId: String(source._id), sourceName: source.name, contentType, candidates: entries.length, target, idleSeconds: 45 });
+              child.kill();
+            }, 45000);
+          }
         }
       } catch (error) {
         logger.warn('adaptive_metadata_line_invalid', { sourceId: String(source._id), sourceName: source.name, message: error.message });
       }
     });
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
-    child.on('error', error => { if (!settled) { settled = true; clearTimeout(timeout); clearInterval(heartbeat); reject(error); } });
+    child.on('error', error => { if (!settled) { settled = true; clearTimers(); reject(error); } });
     child.on('close', code => {
-      clearTimeout(timeout); clearInterval(heartbeat); if (settled) return; settled = true;
+      clearTimers(); if (settled) return; settled = true;
       if (timedOut) return reject(new Error(`Adaptive yt-dlp discovery timed out after ${YT_DLP_TIMEOUT_MINUTES} minutes`));
       if (code !== 0 && !entries.length && !stopReason) {
         const unavailableLines = stderr.split(/\r?\n/).filter(line => /\[youtube\].*(?:This video is not available|Private video|Video unavailable)/i.test(line));
