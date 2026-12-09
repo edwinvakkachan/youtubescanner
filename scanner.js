@@ -69,6 +69,13 @@ function runYtDlp(source, limit, stopAfterVideoId = '', checkpoint = [], url = s
       if (!line.trim()) return;
       try {
         const entry = JSON.parse(line);
+        // With --ignore-errors some extractors emit structured error records
+        // in the same JSON stream as valid videos. They are not videos and
+        // must not enter checkpointing or keyword processing.
+        if (entry._type === 'error' || entry.error || entry.is_live === 'error') {
+          logger.info('ytdlp_video_unavailable_skipped', { sourceId: String(source._id), sourceName: source.name, videoId: entry.id || null, message: String(entry.error || entry.message || 'Video unavailable').slice(0, 240) });
+          return;
+        }
         entries.push(entry);
         const position = entries.length - 1;
         const checkpointVideoId = videoId(entry);
@@ -733,6 +740,10 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
   const history = await ScanHistory.create({ sourceId: source._id, sourceName: source.name, sourceType: source.type, startedAt });
   const limit = Number.isInteger(source.videosPerScan) ? Math.min(10000, Math.max(1, source.videosPerScan)) : LIMIT;
   let inspected = 0, matched = 0, rejected = 0, geminiAttempted = 0; const errors = []; const scannedVideos = []; let scannedVideosSaved = false;
+  const addScanError = message => {
+    const normalized = String(message || 'Unknown scan error').replace(/\s+/g, ' ').trim();
+    if (normalized && !errors.includes(normalized) && errors.length < 10) errors.push(normalized.slice(0, 500));
+  };
   const lockHeartbeat = setInterval(() => {
     Source.updateOne({ _id: source._id, scanLockToken: lockToken }, { $set: { scanLockUntil: new Date(Date.now() + 6 * 60 * 1000) } })
       .catch(err => logger.warn('source_scan_lock_heartbeat_failed', { sourceId: sourceKey, sourceName: source.name, message: err.message }));
@@ -756,7 +767,7 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
         await ScannedVideoHistory.insertMany(adaptiveResult.scannedVideos.map(item => scannedVideoHistoryRecord(item, source._id, startedAt)), { ordered: false });
         scannedVideosSaved = true;
       }
-      if (adaptiveResult.error) errors.push(`Gemini: ${adaptiveResult.error.message}`);
+      if (adaptiveResult.error) addScanError(`Gemini: ${adaptiveResult.error.message}`);
       const completedAt = new Date();
       await Source.updateOne({ _id: source._id }, { $set: { lastScannedAt: completedAt } });
       await ScanHistory.updateOne({ _id: history._id }, { $set: { completedAt, inspected, matched, rejected, errorCount: errors.length, errorDetails: errors, status: errors.length ? 'PARTIAL' : 'COMPLETED' } });
@@ -825,7 +836,7 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
         const retryHint = geminiResults.error.youtubeId
           ? 'This thumbnail was skipped and the cursor advanced. Toggle Gemini off and on to reset the cursor and retry it; verify GEMINI_API_KEY and Gemini API access.'
           : 'Reference-image loading failed before thumbnail analysis; the Gemini cursor was not advanced. Check the saved ImageKit reference and credentials, then scan again.';
-        errors.push(`Gemini: ${geminiResults.error.message}`);
+        addScanError(`Gemini: ${geminiResults.error.message}`);
         logger.warn('thumbnail_gemini_failed', { sourceId: sourceKey, sourceName: source.name, youtubeId: geminiResults.error.youtubeId, message: geminiResults.error.message, hint: retryHint });
       }
     }
@@ -857,7 +868,7 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
         scannedVideos.push({ scanId: history._id, sourceId: source._id, youtubeId: id, title: entry.title || '', url: videoUrl(entry, id), thumbnail: entry.thumbnail || entry.thumbnails?.at(-1)?.url || '', scannedAt: startedAt, result: 'MATCHED', rejectionReason: '', matchedKeywords: result.matches || [] });
         logger.debug('video_queued_or_refreshed', { sourceId: sourceKey, youtubeId: id, matchedKeywords: result.matches, descriptionChecked: source.scanDescription !== false, nfoUsed: source.generateNfo === true });
       } catch (err) {
-        errors.push(`${id}: ${err.message}`);
+        addScanError(`${id}: ${err.message}`);
         scannedVideos.push({ scanId: history._id, sourceId: source._id, youtubeId: id, title: entry.title || '', url: videoUrl(entry, id), thumbnail: entry.thumbnail || entry.thumbnails?.at(-1)?.url || '', scannedAt: startedAt, result: 'ERROR', rejectionReason: err.message, matchedKeywords: [] });
         logger.error('video_metadata_processing_failed', { sourceId: sourceKey, sourceName: source.name, youtubeId: id, nfoUsed: source.generateNfo === true, message: err.message });
       }
@@ -870,7 +881,7 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
     logger.info('source_scan_completed', { sourceId: sourceKey, sourceName: source.name, status: errors.length ? (inspected ? 'PARTIAL' : 'FAILED') : 'COMPLETED', inspected, matched, rejected, thumbnailGeminiAttempted: geminiAttempted, thumbnailGeminiSkipped: geminiResults.skippedIds.size, geminiLastScannedVideoId: source.geminiLastScannedVideoId || null, errors: errors.length, durationMs: completedAt.getTime() - startedAt.getTime() });
     return { sourceId: sourceKey, inspected, matched, rejected, errors: errors.length };
   } catch (err) {
-    errors.push(err.message);
+    addScanError(err.message);
     if (scannedVideos.length && !scannedVideosSaved) await ScannedVideoHistory.insertMany(scannedVideos.map(item => scannedVideoHistoryRecord(item, source._id, startedAt)), { ordered: false }).catch(() => {});
     const completedAt = new Date();
     await Source.updateOne({ _id: source._id }, { $set: { lastScannedAt: completedAt } }).catch(() => {});
