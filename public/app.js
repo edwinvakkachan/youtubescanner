@@ -200,6 +200,12 @@ async function render() {
   if (state.view === 'source-history') return renderSourceHistory();
   return renderQueue(state.view);
 }
+function updateSourceContentFields(form) {
+  const channel = form.elements.type.value === 'channel';
+  const discovery = form.elements.adaptiveDiscoveryEnabled.checked || form.elements.trendingDiscoveryEnabled.checked || form.elements.dailyTopVideosEnabled.checked;
+  $('#adaptiveContentTypeField').hidden = !channel || !discovery;
+  $('#scanContentTypeField').hidden = !channel || discovery;
+}
 function showSource(source = null) {
   const form = $('#sourceForm'); form.reset(); form.elements.id.value = source?._id || ''; $('#formTitle').textContent = source ? 'Edit source' : 'Add a source';
   form.elements.enabled.checked = source?.enabled ?? true;
@@ -238,8 +244,7 @@ function showSource(source = null) {
   $('#dailyTopVideosHelp').hidden = form.elements.type.value !== 'channel';
   $('#dailyTopVideosCountField').hidden = form.elements.type.value !== 'channel' || !form.elements.dailyTopVideosEnabled.checked;
   $('#trendingDiscoveryHelp').hidden = form.elements.type.value !== 'channel';
-  $('#adaptiveContentTypeField').hidden = form.elements.type.value !== 'channel' || !(form.elements.adaptiveDiscoveryEnabled.checked || form.elements.trendingDiscoveryEnabled.checked || form.elements.dailyTopVideosEnabled.checked);
-  $('#scanContentTypeField').hidden = form.elements.type.value !== 'channel';
+  updateSourceContentFields(form);
   form.dataset.keywordSearchMode = form.elements.keywordSearchMode.value;
   form.elements.keywords.value = formatKeywordEntries(source?.keywords || [], form.elements.keywordSearchMode.value);
   form.elements.excludeKeywords.value = formatKeywordEntries(source?.excludeKeywords || [], form.elements.keywordSearchMode.value);
@@ -247,9 +252,9 @@ function showSource(source = null) {
   $('#sourceDialog').showModal();
 }
 $('#sourceForm').elements.visualMatchEnabled.addEventListener('change', e => { $('#visualAutoApproveField').hidden = !e.target.checked || e.currentTarget.form.elements.visualMatchAction.value === 'REJECT'; $('#visualMatchActionField').hidden = !e.target.checked; });
-$('#sourceForm').elements.adaptiveDiscoveryEnabled.addEventListener('change', e => { const form = e.currentTarget.form; if (e.target.checked) { form.elements.trendingDiscoveryEnabled.checked = false; form.elements.dailyTopVideosEnabled.checked = false; } $('#dailyTopVideosCountField').hidden = form.elements.type.value !== 'channel' || !form.elements.dailyTopVideosEnabled.checked; $('#adaptiveContentTypeField').hidden = form.elements.type.value !== 'channel' || !(e.target.checked || form.elements.trendingDiscoveryEnabled.checked); });
-$('#sourceForm').elements.trendingDiscoveryEnabled.addEventListener('change', e => { const form = e.currentTarget.form; if (e.target.checked) { form.elements.adaptiveDiscoveryEnabled.checked = false; form.elements.dailyTopVideosEnabled.checked = false; } $('#dailyTopVideosCountField').hidden = form.elements.type.value !== 'channel' || !form.elements.dailyTopVideosEnabled.checked; $('#adaptiveContentTypeField').hidden = form.elements.type.value !== 'channel' || !(e.target.checked || form.elements.adaptiveDiscoveryEnabled.checked); });
-$('#sourceForm').elements.dailyTopVideosEnabled.addEventListener('change', e => { const form=e.currentTarget.form; if(e.target.checked){form.elements.adaptiveDiscoveryEnabled.checked=false;form.elements.trendingDiscoveryEnabled.checked=false;} $('#dailyTopVideosCountField').hidden=form.elements.type.value!=='channel'||!e.target.checked; $('#adaptiveContentTypeField').hidden=form.elements.type.value!=='channel'||!(form.elements.adaptiveDiscoveryEnabled.checked||form.elements.trendingDiscoveryEnabled.checked||e.target.checked); });
+$('#sourceForm').elements.adaptiveDiscoveryEnabled.addEventListener('change', e => { const form = e.currentTarget.form; if (e.target.checked) { form.elements.trendingDiscoveryEnabled.checked = false; form.elements.dailyTopVideosEnabled.checked = false; } $('#dailyTopVideosCountField').hidden = form.elements.type.value !== 'channel' || !form.elements.dailyTopVideosEnabled.checked; updateSourceContentFields(form); });
+$('#sourceForm').elements.trendingDiscoveryEnabled.addEventListener('change', e => { const form = e.currentTarget.form; if (e.target.checked) { form.elements.adaptiveDiscoveryEnabled.checked = false; form.elements.dailyTopVideosEnabled.checked = false; } $('#dailyTopVideosCountField').hidden = form.elements.type.value !== 'channel' || !form.elements.dailyTopVideosEnabled.checked; updateSourceContentFields(form); });
+$('#sourceForm').elements.dailyTopVideosEnabled.addEventListener('change', e => { const form=e.currentTarget.form; if(e.target.checked){form.elements.adaptiveDiscoveryEnabled.checked=false;form.elements.trendingDiscoveryEnabled.checked=false;} $('#dailyTopVideosCountField').hidden=form.elements.type.value!=='channel'||!e.target.checked; updateSourceContentFields(form); });
 $('#sourceForm').elements.visualMatchAction.addEventListener('change', e => { $('#visualAutoApproveField').hidden = !e.currentTarget.form.elements.visualMatchEnabled.checked || e.target.value === 'REJECT'; });
 $('#sourceForm').elements.keywordSearchMode.addEventListener('change', e => {
   const form = e.currentTarget.form; const oldMode = form.dataset.keywordSearchMode || 'TEXT'; const newMode = e.target.value;
@@ -288,7 +293,7 @@ $('#removeVisualReference').addEventListener('click', async () => {
     toast('All reference images removed');
   } catch (err) { toast(err.message, true); }
 });
-$('#sourceForm').elements.type.addEventListener('change', e => { const form = e.currentTarget.form; $('#autoApproveField').hidden = e.target.value !== 'channel'; $('#adaptiveDiscoveryField').hidden = e.target.value !== 'channel'; $('#adaptiveDiscoveryHelp').hidden = e.target.value !== 'channel'; $('#trendingDiscoveryField').hidden = e.target.value !== 'channel'; $('#trendingDiscoveryHelp').hidden = e.target.value !== 'channel'; $('#dailyTopVideosField').hidden = e.target.value !== 'channel'; $('#dailyTopVideosHelp').hidden = e.target.value !== 'channel'; $('#dailyTopVideosCountField').hidden = e.target.value !== 'channel' || !form.elements.dailyTopVideosEnabled.checked; $('#adaptiveContentTypeField').hidden = e.target.value !== 'channel' || !(form.elements.adaptiveDiscoveryEnabled.checked || form.elements.trendingDiscoveryEnabled.checked || form.elements.dailyTopVideosEnabled.checked); $('#scanContentTypeField').hidden = e.target.value !== 'channel'; });
+$('#sourceForm').elements.type.addEventListener('change', e => { const form = e.currentTarget.form; $('#autoApproveField').hidden = e.target.value !== 'channel'; $('#adaptiveDiscoveryField').hidden = e.target.value !== 'channel'; $('#adaptiveDiscoveryHelp').hidden = e.target.value !== 'channel'; $('#trendingDiscoveryField').hidden = e.target.value !== 'channel'; $('#trendingDiscoveryHelp').hidden = e.target.value !== 'channel'; $('#dailyTopVideosField').hidden = e.target.value !== 'channel'; $('#dailyTopVideosHelp').hidden = e.target.value !== 'channel'; $('#dailyTopVideosCountField').hidden = e.target.value !== 'channel' || !form.elements.dailyTopVideosEnabled.checked; updateSourceContentFields(form); });
 function splitWords(s) { return s.split(',').map(x => x.trim()).filter(Boolean); }
 function parseKeywordEntries(value, mode = 'TEXT') {
   return mode === 'REGEX' ? value.split(/\r?\n/).map(part => part.trim()).filter(Boolean) : splitWords(value);
