@@ -687,8 +687,16 @@ async function processDailyTopVideos(source, entries) {
   const count = Math.min(10, Math.max(1, Number(source.dailyTopVideosCount) || 1));
   const contentType = ['BOTH', 'VIDEOS', 'SHORTS'].includes(source.adaptiveContentType) ? source.adaptiveContentType : 'BOTH';
   const selectedTypes = contentType === 'VIDEOS' ? ['video'] : contentType === 'SHORTS' ? ['short'] : ['video', 'short'];
+  // Keep yesterday's selected videos from repeating at the top of today's
+  // ranking. Daily discovery records one shared scannedAt timestamp for all
+  // results from a run, so read the most recent prior selected batch.
+  const previousSelection = await ScannedVideoHistory.findOne({ sourceId: source._id, result: 'MATCHED', ...(source.adaptiveLastRunAt ? { scannedAt: { $lt: source.adaptiveLastRunAt } } : {}) })
+    .sort({ scannedAt: -1 }).select('scannedAt').lean();
+  const previouslySelectedIds = previousSelection
+    ? new Set(await ScannedVideoHistory.distinct('youtubeId', { sourceId: source._id, result: 'MATCHED', scannedAt: previousSelection.scannedAt }))
+    : new Set();
   const selected = selectedTypes.flatMap(type => passing
-    .filter(({ entry }) => (entry._adaptiveContentType || 'video') === type)
+    .filter(({ entry }) => (entry._adaptiveContentType || 'video') === type && !previouslySelectedIds.has(videoId(entry)))
     .sort((a, b) => (Number(b.entry.view_count) || 0) - (Number(a.entry.view_count) || 0))
     .slice(0, count));
   let queued = 0;
@@ -705,7 +713,8 @@ async function processDailyTopVideos(source, entries) {
   const scannedVideos = entries.map(entry => {
     const id = videoId(entry); const result = gemini.results.get(id) || findMatches(source, entry, entry.description || '');
     const skippedByGemini = gemini.skippedIds.has(id);
-    return { youtubeId: id, title: entry.title || '', url: videoUrl(entry, id), thumbnail: entry.thumbnail || entry.thumbnails?.at(-1)?.url || '', result: skippedByGemini ? 'SKIPPED' : result.error ? 'ERROR' : !result.accepted ? (result.rejectionType || 'KEYWORD_REJECTED') : selectedIds.has(id) ? 'MATCHED' : 'SKIPPED', rejectionReason: skippedByGemini ? 'Skipped because Gemini cursor already passed this video' : result.error ? result.rejectionReason : !result.accepted ? result.rejectionReason || 'Did not match keyword rules' : selectedIds.has(id) ? '' : `Matched filters but was outside the selected top ${count} ${entry._adaptiveContentType === 'short' ? 'Shorts' : 'videos'}`, matchedKeywords: result.matches || [] };
+    const repeatedFromPreviousRun = previouslySelectedIds.has(id);
+    return { youtubeId: id, title: entry.title || '', url: videoUrl(entry, id), thumbnail: entry.thumbnail || entry.thumbnails?.at(-1)?.url || '', result: skippedByGemini ? 'SKIPPED' : result.error ? 'ERROR' : !result.accepted ? (result.rejectionType || 'KEYWORD_REJECTED') : selectedIds.has(id) ? 'MATCHED' : 'SKIPPED', rejectionReason: skippedByGemini ? 'Skipped because Gemini cursor already passed this video' : result.error ? result.rejectionReason : !result.accepted ? result.rejectionReason || 'Did not match keyword rules' : repeatedFromPreviousRun ? 'Selected in the previous Daily Top Videos scan' : selectedIds.has(id) ? '' : `Matched filters but was outside the selected top ${count} ${entry._adaptiveContentType === 'short' ? 'Shorts' : 'videos'}`, matchedKeywords: result.matches || [] };
   }).filter(item => item.youtubeId);
   return { inspected: entries.length, matched: passing.length, rejected, queued, selected: selected.length, geminiAttempted: gemini.attempted, error: gemini.error, scannedVideos };
 }
