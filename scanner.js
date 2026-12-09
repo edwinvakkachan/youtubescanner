@@ -181,14 +181,24 @@ function runAdaptiveFeed(source, url, contentType, target, cutoffDate) {
     });
   });
 }
-async function runAdaptiveDiscovery(source, { target = 30, lookbackDays = 90 } = {}) {
+async function runAdaptiveDiscovery(source, { target = 30, lookbackDays = 90, tolerateEmptyFeeds = false } = {}) {
   const cutoffDate = lookbackDays == null ? null : new Date(Date.now() - lookbackDays * 86400000);
   const allFeeds = getAdaptiveFeedUrls(source.url).map((url, index) => ({ url, contentType: index === 0 ? 'video' : 'short' }));
   const contentType = ['BOTH', 'VIDEOS', 'SHORTS'].includes(source.adaptiveContentType) ? source.adaptiveContentType : 'BOTH';
   const feeds = contentType === 'VIDEOS' ? allFeeds.filter(feed => feed.contentType === 'video') : contentType === 'SHORTS' ? allFeeds.filter(feed => feed.contentType === 'short') : allFeeds;
   logger.info('adaptive_discovery_started', { sourceId: String(source._id), sourceName: source.name, candidateTarget: target, lookbackDays, contentType, feedCount: feeds.length, metadataOnly: true });
   const candidates = [];
-  for (const feed of feeds) candidates.push(...await runAdaptiveFeed(source, feed.url, feed.contentType, target, cutoffDate));
+  for (const feed of feeds) {
+    try {
+      candidates.push(...await runAdaptiveFeed(source, feed.url, feed.contentType, target, cutoffDate));
+    } catch (error) {
+      // Some channels have no uploads on one feed (or either feed) during the
+      // requested window. yt-dlp can report that as a non-zero exit instead
+      // of returning an empty playlist. Keep other feeds usable in daily mode.
+      if (!tolerateEmptyFeeds || !/no videos|no video results|does not contain any videos|playlist is empty|no entries/i.test(error.message)) throw error;
+      logger.info('adaptive_feed_empty', { sourceId: String(source._id), sourceName: source.name, contentType: feed.contentType, lookbackDays, message: error.message });
+    }
+  }
   const byId = new Map();
   for (const entry of candidates.sort((a, b) => b._adaptivePublishedAt - a._adaptivePublishedAt)) if (!byId.has(videoId(entry))) byId.set(videoId(entry), entry);
   return [...byId.values()].slice(0, target);
@@ -730,7 +740,7 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
       }
       const trending = source.trendingDiscoveryEnabled === true;
       const dailyTop = source.dailyTopVideosEnabled === true;
-      const candidates = await runAdaptiveDiscovery(source, dailyTop ? { target: 10000, lookbackDays: 7 } : trending ? { target: 90, lookbackDays: null } : {});
+      const candidates = await runAdaptiveDiscovery(source, dailyTop ? { target: 90, lookbackDays: 7, tolerateEmptyFeeds: true } : trending ? { target: 90, lookbackDays: null } : {});
       const adaptiveResult = dailyTop ? await processDailyTopVideos(source, candidates) : await processAdaptiveChannel(source, candidates, { trending });
       inspected = adaptiveResult.inspected; matched = adaptiveResult.matched; rejected = adaptiveResult.rejected || 0;
       if (adaptiveResult.scannedVideos?.length) {
