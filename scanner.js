@@ -196,8 +196,10 @@ async function runAdaptiveDiscovery(source, { target = 30, lookbackDays = 90, to
   logger.info('adaptive_discovery_started', { sourceId: String(source._id), sourceName: source.name, candidateTarget: target, lookbackDays, contentType, feedCount: feeds.length, metadataOnly: true });
   const candidates = [];
   for (const feed of feeds) {
+    if (candidates.length >= target) break;
     try {
-      candidates.push(...await runAdaptiveFeed(source, feed.url, feed.contentType, target, cutoffDate));
+      const remaining = target - candidates.length;
+      candidates.push(...await runAdaptiveFeed(source, feed.url, feed.contentType, remaining, cutoffDate));
     } catch (error) {
       // Some channels have no uploads on one feed (or either feed) during the
       // requested window. yt-dlp can report that as a non-zero exit instead
@@ -760,7 +762,7 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
       }
       const trending = source.trendingDiscoveryEnabled === true;
       const dailyTop = source.dailyTopVideosEnabled === true;
-      const candidates = await runAdaptiveDiscovery(source, dailyTop ? { target: 90, lookbackDays: 7, tolerateEmptyFeeds: true } : trending ? { target: 90, lookbackDays: null } : {});
+      const candidates = await runAdaptiveDiscovery(source, dailyTop ? { target: 90, lookbackDays: 7, tolerateEmptyFeeds: true } : trending ? { target: 90, lookbackDays: 90 } : {});
       const adaptiveResult = dailyTop ? await processDailyTopVideos(source, candidates) : await processAdaptiveChannel(source, candidates, { trending });
       inspected = adaptiveResult.inspected; matched = adaptiveResult.matched; rejected = adaptiveResult.rejected || 0;
       if (adaptiveResult.scannedVideos?.length) {
