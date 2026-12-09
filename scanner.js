@@ -181,7 +181,11 @@ function runAdaptiveFeed(source, url, contentType, target, cutoffDate) {
       try {
         const entry = JSON.parse(line); const publishedAt = entryPublishedAt(entry);
         if (cutoffDate && (!publishedAt || publishedAt < cutoffDate)) {
-          if (publishedAt) { stopReason = 'lookback-boundary'; child.kill(); }
+          // Channel feeds are newest first. Once an entry is outside the
+          // window (or has no date to prove it is inside), stop the extractor
+          // instead of walking further into the archive.
+          stopReason = publishedAt ? 'lookback-boundary' : 'lookback-date-missing';
+          child.kill();
           return;
         }
         if (publishedAt && publishedAt <= new Date() && videoId(entry)) {
