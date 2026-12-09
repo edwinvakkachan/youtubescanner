@@ -15,6 +15,8 @@ const sourceSchema = new Schema({
   url: { type: String, required: true, trim: true },
   type: { type: String, required: true, enum: ['channel', 'playlist', 'shorts'] },
   videosPerScan: { type: Number, default: defaultVideosPerScan, min: 1, max: 10000 },
+  minDurationSeconds: { type: Number, default: null, min: 0 },
+  maxDurationSeconds: { type: Number, default: null, min: 0 },
   scanContentType: { type: String, enum: ['VIDEOS', 'SHORTS', 'BOTH'], default: 'VIDEOS' },
   adaptiveDiscoveryEnabled: { type: Boolean, default: false },
   trendingDiscoveryEnabled: { type: Boolean, default: false },
@@ -89,7 +91,7 @@ historySchema.index({ startedAt: 1 }, { expireAfterSeconds: logRetentionDays * 8
 
 const scannedVideoHistorySchema = new Schema({
   sourceId: { type: Schema.Types.ObjectId, required: true }, youtubeId: { type: String, required: true },
-  scannedAt: { type: Date, required: true }, result: { type: String, enum: ['MATCHED', 'KEYWORD_REJECTED', 'GEMINI_REJECTED', 'ERROR', 'SKIPPED'], required: true }
+  scannedAt: { type: Date, required: true }, result: { type: String, enum: ['MATCHED', 'KEYWORD_REJECTED', 'DURATION_REJECTED', 'GEMINI_REJECTED', 'ERROR', 'SKIPPED'], required: true }
 }, { timestamps: false, collection: 'scanned_video_history' });
 
 // Metadata received before a yt-dlp timeout is retained so the next scan can

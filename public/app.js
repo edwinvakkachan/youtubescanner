@@ -180,7 +180,7 @@ async function renderSourceHistory() {
   if (state.sourceDecision) qs.set('outcome', state.sourceDecision);
   const videos = await api(`/api/scan-history/${encodeURIComponent(sourceId)}/videos?${qs}`);
   const scansTable = scans.length ? `<div class="tablewrap"><table><thead><tr><th>Scan</th><th>Status</th><th>Inspected</th><th>Matched</th><th>Rejected</th><th>Errors</th></tr></thead><tbody>${scans.map(x => `<tr><td>${x.startedAt ? new Date(x.startedAt).toLocaleString() : '—'}</td><td>${badge(x.status)}</td><td>${x.inspected ?? 0}</td><td>${x.matched ?? 0}</td><td>${x.rejected ?? 0}</td><td>${x.errorCount ?? 0}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No scan records for this source.</div>';
-  const outcomes = [['','All outcomes'],['APPROVED','Approved'],['PENDING','Pending approval'],['REJECTED','Manually rejected'],['KEYWORD_REJECTED','Rejected by keywords'],['GEMINI_REJECTED','Rejected by Gemini'],['ERROR','Scan error'],['SKIPPED','Skipped'],['MATCHED','Matched videos']];
+  const outcomes = [['','All outcomes'],['APPROVED','Approved'],['PENDING','Pending approval'],['REJECTED','Manually rejected'],['KEYWORD_REJECTED','Rejected by keywords'],['DURATION_REJECTED','Rejected by duration'],['GEMINI_REJECTED','Rejected by Gemini'],['ERROR','Scan error'],['SKIPPED','Skipped'],['MATCHED','Matched videos']];
   const decision = `<label class="source-filter">Outcome <select id="sourceDecisionFilter">${outcomes.map(([v,label]) => `<option value="${v}" ${state.sourceDecision === v ? 'selected' : ''}>${label}</option>`).join('')}</select></label>`;
   const videoTable = videos.items.length ? `<div class="tablewrap"><table><thead><tr><th>Video ID</th><th>Outcome</th><th>Scanned</th></tr></thead><tbody>${videos.items.map(item => {
     const label = item.approvalStatus === 'APPROVED' ? 'APPROVED' : item.approvalStatus === 'REJECTED' ? 'MANUALLY REJECTED' : item.approvalStatus === 'PENDING' ? 'PENDING APPROVAL' : item.result;
@@ -211,6 +211,8 @@ function showSource(source = null) {
   form.elements.enabled.checked = source?.enabled ?? true;
   form.elements.autoApproveVideos.checked = source?.autoApproveVideos ?? false;
   form.elements.videosPerScan.value = source?.videosPerScan || 50;
+  form.elements.minDurationSeconds.value = source?.minDurationSeconds ?? '';
+  form.elements.maxDurationSeconds.value = source?.maxDurationSeconds ?? '';
   form.elements.scanContentType.value = source?.scanContentType || 'VIDEOS';
   form.elements.adaptiveDiscoveryEnabled.checked = source?.adaptiveDiscoveryEnabled ?? false;
   form.elements.trendingDiscoveryEnabled.checked = source?.trendingDiscoveryEnabled ?? false;
@@ -407,7 +409,10 @@ $('#sourceForm').addEventListener('submit', async e => {
     dailyTopVideosEnabled: f.elements.type.value === 'channel' && f.elements.dailyTopVideosEnabled.checked,
     dailyTopVideosCount: Number(f.elements.dailyTopVideosCount.value),
     adaptiveContentType: f.elements.adaptiveContentType.value, scanContentType: f.elements.scanContentType.value,
-    videosPerScan: Number(f.elements.videosPerScan.value), scanDescription: f.elements.scanDescription.checked || f.elements.generateNfo.checked,
+    videosPerScan: Number(f.elements.videosPerScan.value),
+    minDurationSeconds: f.elements.minDurationSeconds.value === '' ? null : Number(f.elements.minDurationSeconds.value),
+    maxDurationSeconds: f.elements.maxDurationSeconds.value === '' ? null : Number(f.elements.maxDurationSeconds.value),
+    scanDescription: f.elements.scanDescription.checked || f.elements.generateNfo.checked,
     generateNfo: f.elements.generateNfo.checked, thumbnailGeminiEnabled: f.elements.thumbnailGeminiEnabled.checked,
     visualMatchEnabled: wantsVisualMatch && !images.length, visualMatchAutoApprove: f.elements.visualMatchAutoApprove.checked,
     visualMatchAction: f.elements.visualMatchAction.value,

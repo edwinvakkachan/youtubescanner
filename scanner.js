@@ -213,6 +213,14 @@ async function runAdaptiveDiscovery(source, { target = 30, lookbackDays = 90, to
   return [...byId.values()].slice(0, target);
 }
 function videoId(entry) { return entry.id || (entry.url && /^[\w-]{11}$/.test(entry.url) ? entry.url : null); }
+function passesDurationFilter(source, entry) {
+  if (entry.duration == null || entry.duration === '') return true;
+  const duration = Number(entry.duration);
+  if (!Number.isFinite(duration)) return true;
+  if (source.minDurationSeconds != null && duration < source.minDurationSeconds) return false;
+  if (source.maxDurationSeconds != null && duration > source.maxDurationSeconds) return false;
+  return true;
+}
 function videoUrl(entry, id) { return entry.webpage_url || entry.url && /^https?:/.test(entry.url) && entry.url || `https://www.youtube.com/watch?v=${id}`; }
 function scannedVideoHistoryRecord(item, sourceId, scannedAt) {
   return { sourceId, youtubeId: item.youtubeId, scannedAt, result: item.result };
@@ -762,11 +770,14 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
       }
       const trending = source.trendingDiscoveryEnabled === true;
       const dailyTop = source.dailyTopVideosEnabled === true;
-      const candidates = await runAdaptiveDiscovery(source, dailyTop ? { target: 90, lookbackDays: 7, tolerateEmptyFeeds: true } : trending ? { target: 90, lookbackDays: 90 } : {});
+      const discovered = await runAdaptiveDiscovery(source, dailyTop ? { target: 90, lookbackDays: 7, tolerateEmptyFeeds: true } : trending ? { target: 90, lookbackDays: 90 } : {});
+      const durationRejected = discovered.filter(entry => !passesDurationFilter(source, entry));
+      const candidates = discovered.filter(entry => passesDurationFilter(source, entry));
       const adaptiveResult = dailyTop ? await processDailyTopVideos(source, candidates) : await processAdaptiveChannel(source, candidates, { trending });
-      inspected = adaptiveResult.inspected; matched = adaptiveResult.matched; rejected = adaptiveResult.rejected || 0;
-      if (adaptiveResult.scannedVideos?.length) {
-        await ScannedVideoHistory.insertMany(adaptiveResult.scannedVideos.map(item => scannedVideoHistoryRecord(item, source._id, startedAt)), { ordered: false });
+      inspected = adaptiveResult.inspected + durationRejected.length; matched = adaptiveResult.matched; rejected = (adaptiveResult.rejected || 0) + durationRejected.length;
+      const scannedAdaptiveVideos = [...(adaptiveResult.scannedVideos || []), ...durationRejected.map(entry => ({ youtubeId: videoId(entry), result: 'DURATION_REJECTED' }))];
+      if (scannedAdaptiveVideos.length) {
+        await ScannedVideoHistory.insertMany(scannedAdaptiveVideos.map(item => scannedVideoHistoryRecord(item, source._id, startedAt)), { ordered: false });
         scannedVideosSaved = true;
       }
       if (adaptiveResult.error) addScanError(`Gemini: ${adaptiveResult.error.message}`);
@@ -820,6 +831,11 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
       // through. When none remain, move it to the current newest upload.
       if (!freshUploads.length) nextScanCursor = videoId(feed[0]) || savedCursor;
     }
+    const durationRejectedEntries = entries.filter(entry => !passesDurationFilter(source, entry));
+    entries = entries.filter(entry => passesDurationFilter(source, entry));
+    inspected += durationRejectedEntries.length;
+    rejected += durationRejectedEntries.length;
+    for (const entry of durationRejectedEntries) scannedVideos.push({ sourceId: source._id, youtubeId: videoId(entry), scannedAt: startedAt, result: 'DURATION_REJECTED' });
     const videoSummary = entry => ({ id: videoId(entry), uploadDate: entry.upload_date || entry.release_date || null, title: String(entry.title || '').slice(0, 100) });
     logger.info('normal_scan_feed_selection', {
       sourceId: sourceKey, sourceName: source.name, savedCursor: savedCursor || null,

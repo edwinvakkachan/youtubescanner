@@ -37,7 +37,7 @@ function cleanKeywords(value) {
 function sourceInput(body, partial = false) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw Object.assign(new Error('JSON object required'), { status: 400 });
   const out = {};
-  for (const key of ['name', 'url', 'type', 'matchMode', 'priority', 'enabled', 'autoApproveVideos', 'adaptiveDiscoveryEnabled', 'trendingDiscoveryEnabled', 'dailyTopVideosEnabled', 'dailyTopVideosCount', 'adaptiveContentType', 'scanContentType', 'visualMatchEnabled', 'visualMatchAutoApprove', 'visualMatchAction', 'keywordSearchMode', 'videosPerScan', 'scanDescription', 'generateNfo', 'thumbnailGeminiEnabled', 'keywords', 'excludeKeywords']) {
+  for (const key of ['name', 'url', 'type', 'matchMode', 'priority', 'enabled', 'autoApproveVideos', 'adaptiveDiscoveryEnabled', 'trendingDiscoveryEnabled', 'dailyTopVideosEnabled', 'dailyTopVideosCount', 'adaptiveContentType', 'scanContentType', 'visualMatchEnabled', 'visualMatchAutoApprove', 'visualMatchAction', 'keywordSearchMode', 'videosPerScan', 'minDurationSeconds', 'maxDurationSeconds', 'scanDescription', 'generateNfo', 'thumbnailGeminiEnabled', 'keywords', 'excludeKeywords']) {
     if (!(key in body)) continue;
     const value = body[key];
     if (key === 'name') { if (typeof value !== 'string' || !value.trim() || value.length > 160) throw Object.assign(new Error('Name is required (max 160 chars)'), { status: 400 }); out.name = value.trim(); }
@@ -56,6 +56,7 @@ function sourceInput(body, partial = false) {
     else if (key === 'adaptiveContentType') { if (!['BOTH', 'VIDEOS', 'SHORTS'].includes(value)) throw Object.assign(new Error('adaptiveContentType must be BOTH, VIDEOS, or SHORTS'), { status: 400 }); out.adaptiveContentType = value; }
     else if (key === 'scanContentType') { if (!['VIDEOS', 'SHORTS', 'BOTH'].includes(value)) throw Object.assign(new Error('scanContentType must be VIDEOS, SHORTS, or BOTH'), { status: 400 }); out.scanContentType = value; }
     else if (key === 'videosPerScan') { if (!Number.isInteger(value) || value < 1 || value > 10000) throw Object.assign(new Error('videosPerScan must be an integer from 1 to 10000'), { status: 400 }); out.videosPerScan = value; }
+    else if (key === 'minDurationSeconds' || key === 'maxDurationSeconds') { if (value !== null && (!Number.isInteger(value) || value < 0 || value > 86400)) throw Object.assign(new Error(`${key} must be an integer from 0 to 86400 seconds, or null`), { status: 400 }); out[key] = value; }
     else if (key === 'scanDescription' || key === 'generateNfo' || key === 'thumbnailGeminiEnabled' || key === 'visualMatchEnabled' || key === 'visualMatchAutoApprove') { if (typeof value !== 'boolean') throw Object.assign(new Error(`${key} must be boolean`), { status: 400 }); out[key] = value; }
     else out[key] = cleanKeywords(value);
   }
@@ -73,6 +74,7 @@ function sourceInput(body, partial = false) {
     catch (err) { throw Object.assign(err, { status: 400 }); }
   }
   if (!partial && (!out.name || !out.url || !out.type)) throw Object.assign(new Error('name, url and type are required'), { status: 400 });
+  if (out.minDurationSeconds != null && out.maxDurationSeconds != null && out.minDurationSeconds > out.maxDurationSeconds) throw Object.assign(new Error('Minimum duration cannot exceed maximum duration'), { status: 400 });
   return out;
 }
 function objectId(value) { if (!mongoose.isValidObjectId(value)) throw Object.assign(new Error('Invalid id'), { status: 400 }); }
@@ -180,8 +182,11 @@ app.put('/api/sources/:id', async (req, res, next) => {
   try {
     objectId(req.params.id);
     const updates = sourceInput(req.body, true);
-    const current = await Source.findById(req.params.id).select('type adaptiveDiscoveryEnabled dailyTopVideosEnabled visualReferences visualReferenceMimeType visualMatchEnabled visualMatchAction keywordSearchMode keywords excludeKeywords');
+    const current = await Source.findById(req.params.id).select('type adaptiveDiscoveryEnabled dailyTopVideosEnabled minDurationSeconds maxDurationSeconds visualReferences visualReferenceMimeType visualMatchEnabled visualMatchAction keywordSearchMode keywords excludeKeywords');
     if (!current) return res.status(404).json({ error: 'Source not found' });
+    const minDuration = updates.minDurationSeconds !== undefined ? updates.minDurationSeconds : current.minDurationSeconds;
+    const maxDuration = updates.maxDurationSeconds !== undefined ? updates.maxDurationSeconds : current.maxDurationSeconds;
+    if (minDuration != null && maxDuration != null && minDuration > maxDuration) throw Object.assign(new Error('Minimum duration cannot exceed maximum duration'), { status: 400 });
     if ((updates.type || current.type) !== 'channel' && updates.autoApproveVideos) throw Object.assign(new Error('Automatic video approval is only available for channel sources'), { status: 400 });
     if ((updates.type || current.type) !== 'channel' && (updates.adaptiveDiscoveryEnabled ?? current.adaptiveDiscoveryEnabled)) throw Object.assign(new Error('Adaptive Top 10 discovery is only available for channel sources'), { status: 400 });
     if ((updates.type || current.type) !== 'channel' && (updates.dailyTopVideosEnabled ?? current.dailyTopVideosEnabled)) throw Object.assign(new Error('Daily Top Videos is only available for channel sources'), { status: 400 });
@@ -346,11 +351,11 @@ app.get('/api/scan-history/:sourceId/videos', async (req, res, next) => { try {
   objectId(req.params.sourceId);
   const page = Math.max(1, Number.parseInt(req.query.page || '1', 10) || 1); const limit = Math.max(1, Math.min(100, Number.parseInt(req.query.limit || '25', 10) || 25));
   const filter = { sourceId: req.params.sourceId }; const outcome = String(req.query.outcome || '');
-  if (['KEYWORD_REJECTED', 'GEMINI_REJECTED', 'ERROR', 'SKIPPED', 'MATCHED'].includes(outcome)) filter.result = outcome;
+  if (['KEYWORD_REJECTED', 'DURATION_REJECTED', 'GEMINI_REJECTED', 'ERROR', 'SKIPPED', 'MATCHED'].includes(outcome)) filter.result = outcome;
   else if (['APPROVED', 'PENDING', 'REJECTED'].includes(outcome)) {
     const decisions = await QueuedVideo.find({ 'discoveredSources.sourceId': new mongoose.Types.ObjectId(req.params.sourceId), approvalStatus: outcome }).select('youtubeId').lean();
     filter.result = 'MATCHED'; filter.youtubeId = { $in: decisions.map(item => item.youtubeId) };
-  } else if (outcome === 'FILTERED') filter.result = { $in: ['KEYWORD_REJECTED', 'GEMINI_REJECTED'] };
+  } else if (outcome === 'FILTERED') filter.result = { $in: ['KEYWORD_REJECTED', 'DURATION_REJECTED', 'GEMINI_REJECTED'] };
   const [items, total] = await Promise.all([ScannedVideoHistory.find(filter).sort({ scannedAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(), ScannedVideoHistory.countDocuments(filter)]);
   const ids = items.map(item => item.youtubeId);
   const queueItems = await QueuedVideo.find({ youtubeId: { $in: ids }, 'discoveredSources.sourceId': new mongoose.Types.ObjectId(req.params.sourceId) }).select('youtubeId approvalStatus status').lean();
