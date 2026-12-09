@@ -115,7 +115,14 @@ function runYtDlp(source, limit, stopAfterVideoId = '', checkpoint = [], url = s
       checkpointWrites.then(() => {
       if (timedOut) return reject(new Error(`yt-dlp timed out after ${YT_DLP_TIMEOUT_MINUTES} minutes`));
       if (code !== 0 && entries.length) logger.warn('ytdlp_partial_exit', { sourceId: String(source._id), sourceName: source.name, exitCode: code, metadataEntriesReceived: entries.length, stderr: stderr.trim().slice(-2000) });
-      if (code !== 0 && !entries.length) return reject(new Error((stderr.trim() || `yt-dlp exited ${code}`).slice(-2000)));
+      if (code !== 0 && !entries.length) {
+        const unavailableLines = stderr.split(/\r?\n/).filter(line => /\[youtube\].*(?:This video is not available|Private video|Video unavailable)/i.test(line));
+        if (unavailableLines.length) {
+          logger.info('ytdlp_feed_only_unavailable_videos', { sourceId: String(source._id), sourceName: source.name, unavailableVideos: unavailableLines.length, exitCode: code });
+          return resolve(entries);
+        }
+        return reject(new Error((stderr.trim() || `yt-dlp exited ${code}`).slice(-2000)));
+      }
       logger.info('ytdlp_process_finished', { sourceId: String(source._id), sourceName: source.name, exitCode: code, metadataEntriesReceived: entries.length, invalidLines: parseErrors, durationMs: Date.now() - startedAt });
       resolve(entries);
       }).catch(reject);
@@ -182,7 +189,14 @@ function runAdaptiveFeed(source, url, contentType, target, cutoffDate) {
     child.on('close', code => {
       clearTimeout(timeout); clearInterval(heartbeat); if (settled) return; settled = true;
       if (timedOut) return reject(new Error(`Adaptive yt-dlp discovery timed out after ${YT_DLP_TIMEOUT_MINUTES} minutes`));
-      if (code !== 0 && !entries.length && !stopReason) return reject(new Error((stderr.trim() || `yt-dlp exited ${code}`).slice(-2000)));
+      if (code !== 0 && !entries.length && !stopReason) {
+        const unavailableLines = stderr.split(/\r?\n/).filter(line => /\[youtube\].*(?:This video is not available|Private video|Video unavailable)/i.test(line));
+        if (unavailableLines.length) {
+          logger.info('adaptive_feed_only_unavailable_videos', { sourceId: String(source._id), sourceName: source.name, contentType, unavailableVideos: unavailableLines.length, exitCode: code });
+          return resolve(entries);
+        }
+        return reject(new Error((stderr.trim() || `yt-dlp exited ${code}`).slice(-2000)));
+      }
       logger.info('adaptive_ytdlp_feed_finished', { sourceId: String(source._id), sourceName: source.name, contentType, exitCode: code, stopReason: stopReason || 'feed-exhausted', metadataEntriesReceived: entries.length, durationMs: Date.now() - startedAt });
       resolve(entries);
     });
