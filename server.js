@@ -343,8 +343,23 @@ app.post('/api/queue/:id/retry', async (req, res, next) => { try { objectId(req.
 app.post('/api/queue/:id/reset', async (req, res, next) => { try { objectId(req.params.id); const base = { _id: req.params.id, status: 'FAILED' }; let item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'APPROVED' }, { $set: { status: 'PENDING', retryCount: 0, lastError: '' } }, { new: true }); if (!item) item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'PENDING' }, { $set: { status: 'AWAITING_APPROVAL', retryCount: 0, lastError: '' } }, { new: true }); if (!item) return res.status(409).json({ error: 'Only non-rejected failed videos can be reset' }); res.json(item); } catch (e) { next(e); } });
 app.post('/api/queue/bulk-retry', async (req, res, next) => { try { const ids = req.body?.ids; if (ids !== undefined && (!Array.isArray(ids) || ids.length > 500 || ids.some(id => !mongoose.isValidObjectId(id)))) return res.status(400).json({ error: 'ids must contain at most 500 valid IDs' }); const base = { status: 'FAILED', $expr: { $lt: ['$retryCount', '$maxRetries'] } }; if (ids) base._id = { $in: ids }; const approved = await QueuedVideo.updateMany({ ...base, approvalStatus: 'APPROVED' }, { $set: { status: 'PENDING', lastError: '' } }); const pending = await QueuedVideo.updateMany({ ...base, approvalStatus: 'PENDING' }, { $set: { status: 'AWAITING_APPROVAL', lastError: '' } }); res.json({ modified: approved.modifiedCount + pending.modifiedCount }); } catch (e) { next(e); } });
 let scanPromise = null;
-app.post('/api/scan', async (_req, res, next) => { try { if (scanPromise) return res.status(409).json({ error: 'A full scan is already running' }); scanPromise = scanner.scanAll(); res.status(202).json({ message: 'Scan started' }); scanPromise.catch(e => console.error('[api] scan error:', e.message)).finally(() => { scanPromise = null; }); } catch (e) { next(e); } });
-app.post('/api/scan/:sourceId', async (req, res, next) => { try { objectId(req.params.sourceId); const result = await scanner.scanOne(req.params.sourceId); res.json(result); } catch (e) { next(e); } });
+app.post('/api/scan', async (_req, res, next) => { try {
+  if (!scheduler.isScanStartAllowed()) return res.status(409).json({ error: 'Scans can start only from 7:30 am to 6 pm India time' });
+  if (scanPromise) return res.status(409).json({ error: 'A full scan is already running' });
+  scanPromise = scanner.scanAll({ deadlineAt: scheduler.getRunDeadline() });
+  res.status(202).json({ message: 'Scan started' });
+  scanPromise.catch(e => console.error('[api] scan error:', e.message)).finally(() => { scanPromise = null; });
+} catch (e) { next(e); } });
+app.post('/api/scan/:sourceId', async (req, res, next) => { try {
+  objectId(req.params.sourceId);
+  if (!scheduler.isScanStartAllowed()) return res.status(409).json({ error: 'Scans can start only from 7:30 am to 6 pm India time' });
+  // Run source scans out of band so slow yt-dlp/Gemini requests do not keep
+  // the dashboard request open. ScanHistory is written by scanSource.
+  const sourceId = req.params.sourceId;
+  res.status(202).json({ message: 'Scan started', sourceId });
+  const deadlineAt = scheduler.getRunDeadline();
+  setImmediate(() => scanner.scanOne(sourceId, { deadlineAt }).catch(error => logger.error('source_scan_background_failed', { sourceId, message: error.message })));
+} catch (e) { next(e); } });
 app.get('/api/scan-history', async (req, res, next) => { try { const page = Math.max(1, Number.parseInt(req.query.page || '1', 10) || 1); const limit = Math.max(1, Math.min(100, Number.parseInt(req.query.limit || '50', 10) || 50)); const sort = requestedSort(req, { startedAt: 'startedAt', sourceName: 'sourceName', matched: 'matched', errors: 'errorCount' }, { startedAt: -1 }); if (!sort) return res.status(400).json({ error: 'Invalid scan history sort or order' }); const [items, total] = await Promise.all([ScanHistory.find().sort(sort).skip((page - 1) * limit).limit(limit).lean(), ScanHistory.countDocuments()]); res.json({ items, total, page, limit }); } catch (e) { next(e); } });
 app.get('/api/scan-history/:sourceId', async (req, res, next) => { try { objectId(req.params.sourceId); res.json(await ScanHistory.find({ sourceId: req.params.sourceId }).sort({ startedAt: -1 }).limit(100).lean()); } catch (e) { next(e); } });
 app.get('/api/scan-history/:sourceId/videos', async (req, res, next) => { try {

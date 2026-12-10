@@ -20,6 +20,17 @@ async function api(url, options = {}) {
   return body;
 }
 function toast(message, error = false) { const el = $('#notice'); el.textContent = message; el.className = `notice${error ? ' error' : ''}`; el.hidden = false; clearTimeout(state.timer); state.timer = setTimeout(() => { el.hidden = true; }, 4500); }
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function waitForSourceScan(sourceId, requestedAt) {
+  const deadline = Date.now() + 30 * 60 * 1000;
+  while (Date.now() < deadline) {
+    const history = await api(`/api/scan-history/${encodeURIComponent(sourceId)}`);
+    const scan = history.find(item => new Date(item.startedAt).getTime() >= requestedAt - 1000);
+    if (scan && scan.status !== 'RUNNING') return scan;
+    await delay(2500);
+  }
+  throw new Error('Scan is still running. Check Scan History for its latest status.');
+}
 function badge(value) { return `<span class="badge ${escapeHtml(value)}">${escapeHtml(value)}</span>`; }
 function compileSourceSearchRegex(pattern) {
   if (pattern.length > 256) throw new Error('Regex search is limited to 256 characters');
@@ -93,7 +104,7 @@ async function renderOverview() {
     api('/api/queue?limit=8&page=1'), api('/api/scan-history?limit=5&page=1'), api('/api/settings/scan')
   ]);
   const nextScan = settings.nextScanAt ? new Date(settings.nextScanAt).toLocaleString() : 'Automatic scanning is paused';
-  const schedulePanel = `<div class="panel"><div class="panelhead"><div><h2>Automatic scanning</h2><p>Scans all enabled sources using the saved interval</p></div>${badge(settings.autoScanEnabled ? 'ENABLED' : 'DISABLED')}</div><form id="scanSettingsForm" class="toolbar"><label class="schedule-enable"><input name="autoScanEnabled" type="checkbox" ${settings.autoScanEnabled ? 'checked' : ''}> Enable automatic scans</label><label class="schedule-interval">Scan interval (minutes)<input name="scanIntervalMinutes" type="number" min="1" max="10080" value="${settings.scanIntervalMinutes}" required></label><button class="button primary">Save schedule</button></form><p class="sub schedule-next">Next scan: ${escapeHtml(nextScan)} · Default interval: 360 minutes. Allowed interval: 1–10080 minutes.</p></div>`;
+  const schedulePanel = `<div class="panel"><div class="panelhead"><div><h2>Automatic scanning</h2><p>Scans all enabled sources on the saved interval during daytime hours</p></div>${badge(settings.autoScanEnabled ? 'ENABLED' : 'DISABLED')}</div><form id="scanSettingsForm" class="toolbar"><label class="schedule-enable"><input name="autoScanEnabled" type="checkbox" ${settings.autoScanEnabled ? 'checked' : ''}> Enable automatic scans</label><label class="schedule-interval">Scan interval (minutes)<input name="scanIntervalMinutes" type="number" min="1" max="10080" value="${settings.scanIntervalMinutes}" required></label><button class="button primary">Save schedule</button></form><p class="sub schedule-next">Next scan: ${escapeHtml(nextScan)} · India time: starts 7:30 am–6 pm; active work stops at 10 pm. Incomplete sources wait for the next run. Default interval: 480 minutes.</p></div>`;
   $('#content').innerHTML = `${schedulePanel}${shell('Recent discoveries', 'Latest videos added to the unique discovery queue', '<button class="button" data-goto="queue">View import queue</button>')}${videoRows(latest.items, 'none')}</div><div class="panel"><div class="panelhead"><div><h2>Recent scans</h2><p>Latest source scan activity</p></div><button class="button" data-goto="history">All scan history</button></div>${history.items.length ? `<div class="tablewrap"><table><thead><tr><th>Source</th><th>Status</th><th>Inspected</th><th>Matched</th><th>Errors</th><th>Started</th></tr></thead><tbody>${history.items.map(x => `<tr><td><b>${escapeHtml(x.sourceName)}</b><div class="sub">${escapeHtml(x.sourceType)}</div></td><td>${badge(x.status)}</td><td>${x.inspected}</td><td>${x.matched}</td><td>${x.errorCount ?? x.errors ?? 0}</td><td>${x.startedAt ? new Date(x.startedAt).toLocaleString() : '—'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No scans have run.</div>'}</div>`;
 }
 async function renderSources() {
@@ -351,15 +362,14 @@ $('#content').addEventListener('click', async e => {
     if (btn.dataset.act === 'toggle-source') { const sources = await api('/api/sources'); const s = sources.find(x => x._id === id); await api(`/api/sources/${id}`, { method: 'PUT', body: JSON.stringify({ enabled: !s.enabled }) }); toast('Source updated'); }
     if (btn.dataset.act === 'delete-source' && confirm('Delete this source and its scan history, checkpoints, pending analysis, and source-only queue records? Queue videos shared with other sources will remain.')) { await api(`/api/sources/${id}`, { method: 'DELETE' }); toast('Source and related data deleted'); }
     if (btn.dataset.act === 'scan-source') {
-      btn.disabled = true; btn.textContent = 'Scanning…';
-      const r = await api(`/api/scan/${id}`, { method: 'POST' });
-      const matched = r.matched ?? r.matches ?? r.result?.matched ?? r.result?.matches;
-      const errors = r.errors ?? r.errorCount ?? r.result?.errors ?? r.result?.errorCount;
-      const inspected = r.inspected ?? r.result?.inspected;
-      if (r.skipped) toast(`Scan skipped: ${r.reason || 'source was not scanned'}`);
-      else if (Number.isFinite(Number(matched)) && Number.isFinite(Number(errors))) {
-        toast(`Scan complete: ${matched} matches, ${errors} errors${Number.isFinite(Number(inspected)) ? ` (${inspected} inspected)` : ''}${r.mode === 'ADAPTIVE_TOP_10' ? ' · Adaptive Top 10' : r.mode === 'DAILY_TOP_VIDEOS' ? ` · Daily Top Videos${r.queued != null ? ` · ${r.queued} new queue entries` : ''}` : ''}`);
-      } else toast('Scan finished, but the server returned an unrecognized result. Check Scan History for details.', true);
+      btn.disabled = true; btn.textContent = 'Starting…';
+      const requestedAt = Date.now();
+      await api(`/api/scan/${id}`, { method: 'POST' });
+      btn.textContent = 'Scanning…';
+      toast('Scan started. Matching videos are saved to the discovery queue; progress is recorded in Scan History.');
+      const scan = await waitForSourceScan(id, requestedAt);
+      if (scan.status === 'FAILED') toast(`Scan failed: ${(scan.errorDetails || []).join('; ') || 'check Scan History for details'}`, true);
+      else toast(`Scan ${scan.status.toLowerCase()}: ${scan.matched || 0} matching videos saved or updated in the discovery queue (${scan.inspected || 0} inspected, ${scan.errorCount || 0} errors).`);
     }
     await render();
   } catch (err) { toast(err.message, true); }
