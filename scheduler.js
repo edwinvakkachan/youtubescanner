@@ -33,12 +33,6 @@ function cutoffAt(date) {
   const p = indiaDateParts(date);
   return indiaLocalDate(p.year, p.month, p.day, CUTOFF_HOUR);
 }
-function isScanStartAllowed(date = new Date()) {
-  const p = indiaDateParts(date);
-  const minuteOfDay = p.hour * 60 + p.minute;
-  return minuteOfDay >= START_HOUR * 60 + START_MINUTE && minuteOfDay < STOP_START_HOUR * 60;
-}
-function getRunDeadline(date = new Date()) { return cutoffAt(date); }
 
 async function getSettings() {
   let settings = await ScannerSettings.findById('global').lean();
@@ -105,4 +99,4 @@ async function updateSettings(updates) {
 
 function getNextScanAt() { return nextScanAt; }
 
-module.exports = { startScheduler, getSettings, updateSettings, getNextScanAt, isScanStartAllowed, getRunDeadline };
+module.exports = { startScheduler, getSettings, updateSettings, getNextScanAt };
