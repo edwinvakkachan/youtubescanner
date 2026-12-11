@@ -61,7 +61,7 @@ function sourceInput(body, partial = false) {
     else out[key] = cleanKeywords(value);
   }
   if (out.type && out.type !== 'channel' && out.autoApproveVideos) throw Object.assign(new Error('Automatic video approval is only available for channel sources'), { status: 400 });
-  if (out.type && out.type !== 'channel' && out.adaptiveDiscoveryEnabled) throw Object.assign(new Error('Adaptive Top 10 discovery is only available for channel sources'), { status: 400 });
+  if (out.type && out.type !== 'channel' && out.adaptiveDiscoveryEnabled) throw Object.assign(new Error('Viewership Score Top 10 is only available for channel sources'), { status: 400 });
   if (out.type && out.type !== 'channel' && out.trendingDiscoveryEnabled) throw Object.assign(new Error('Trending discovery is only available for channel sources'), { status: 400 });
   if (out.type && out.type !== 'channel' && out.dailyTopVideosEnabled) throw Object.assign(new Error('Daily Top Videos is only available for channel sources'), { status: 400 });
   if (out.dailyTopVideosEnabled === true) { out.adaptiveDiscoveryEnabled = false; out.trendingDiscoveryEnabled = false; }
@@ -188,7 +188,7 @@ app.put('/api/sources/:id', async (req, res, next) => {
     const maxDuration = updates.maxDurationSeconds !== undefined ? updates.maxDurationSeconds : current.maxDurationSeconds;
     if (minDuration != null && maxDuration != null && minDuration > maxDuration) throw Object.assign(new Error('Minimum duration cannot exceed maximum duration'), { status: 400 });
     if ((updates.type || current.type) !== 'channel' && updates.autoApproveVideos) throw Object.assign(new Error('Automatic video approval is only available for channel sources'), { status: 400 });
-    if ((updates.type || current.type) !== 'channel' && (updates.adaptiveDiscoveryEnabled ?? current.adaptiveDiscoveryEnabled)) throw Object.assign(new Error('Adaptive Top 10 discovery is only available for channel sources'), { status: 400 });
+    if ((updates.type || current.type) !== 'channel' && (updates.adaptiveDiscoveryEnabled ?? current.adaptiveDiscoveryEnabled)) throw Object.assign(new Error('Viewership Score Top 10 is only available for channel sources'), { status: 400 });
     if ((updates.type || current.type) !== 'channel' && (updates.dailyTopVideosEnabled ?? current.dailyTopVideosEnabled)) throw Object.assign(new Error('Daily Top Videos is only available for channel sources'), { status: 400 });
     if (updates.visualMatchEnabled === true && !current.visualReferences.length && !current.visualReferenceMimeType) throw Object.assign(new Error('Upload a reference image before enabling visual matching'), { status: 400 });
     if ((updates.keywordSearchMode || current.keywordSearchMode) === 'REGEX') {
