@@ -239,7 +239,7 @@ function runAdaptiveFeed(source, url, contentType, target, cutoffDate) {
     });
   });
 }
-async function runAdaptiveDiscovery(source, { target = 30, lookbackDays = 90, tolerateEmptyFeeds = false } = {}) {
+async function runAdaptiveDiscovery(source, { target = 90, lookbackDays = 90, tolerateEmptyFeeds = false } = {}) {
   const cutoffDate = lookbackDays == null ? null : lookbackDays === '3-months' ? monthsAgoDate(3) : new Date(Date.now() - lookbackDays * 86400000);
   const allFeeds = getAdaptiveFeedUrls(source.url).map((url, index) => ({ url, contentType: index === 0 ? 'video' : 'short' }));
   const contentType = ['BOTH', 'VIDEOS', 'SHORTS'].includes(source.adaptiveContentType) ? source.adaptiveContentType : 'BOTH';
@@ -609,8 +609,8 @@ async function processAdaptiveChannel(source, entries, { trending = false } = {}
       $set: { views, likes, comments, engagementRate }
     }, { upsert: true });
   }
-  const publishedAtFilter = trending ? { $gte: monthsAgoDate(3, now), $lte: now } : { $lte: now };
-  const videos = await AdaptiveVideo.find({ sourceId, publishedAt: publishedAtFilter }).sort({ publishedAt: -1 }).limit(trending ? 90 : 30).lean();
+  const publishedAtFilter = { $gte: monthsAgoDate(3, now), $lte: now };
+  const videos = await AdaptiveVideo.find({ sourceId, publishedAt: publishedAtFilter }).sort({ publishedAt: -1 }).limit(90).lean();
   const entriesById = new Map(entries.map(entry => [videoId(entry), entry]));
   for (const video of videos) {
     const entry = entriesById.get(video.youtubeId);
@@ -631,12 +631,11 @@ async function processAdaptiveChannel(source, entries, { trending = false } = {}
     const emptyProfile = computeProfile([], now);
     await Promise.all([
       ChannelProfile.findOneAndUpdate({ sourceId }, { $set: { ...emptyProfile, sourceId, channelId: '', channelName: source.name } }, { upsert: true, new: true }),
-      ChannelRanking.updateOne({ sourceId, rankingDate, rankingType: 'recent' }, { $set: { sourceId, channelId: '', channelName: source.name, rankingDate, rankingType: 'recent', entries: [] } }, { upsert: true }),
-      ChannelRanking.updateOne({ sourceId, rankingDate, rankingType: 'engagement' }, { $set: { sourceId, channelId: '', channelName: source.name, rankingDate, rankingType: 'engagement', entries: [] } }, { upsert: true })
+      ChannelRanking.updateOne({ sourceId, rankingDate, rankingType: 'viewership' }, { $set: { sourceId, channelId: '', channelName: source.name, rankingDate, rankingType: 'viewership', entries: [] } }, { upsert: true })
     ]);
     await Source.updateOne({ _id: sourceId }, { $set: { adaptiveLastRunAt: seenAt } });
     source.adaptiveLastRunAt = seenAt;
-    logger.info('adaptive_channel_scan_completed', { sourceId: String(sourceId), sourceName: source.name, discoveryWindowDays: 90, candidateCount: 0, newlyDiscovered: entries.length, recentTop10: 0, engagementTop10: 0, newQueueEntries: 0 });
+    logger.info('adaptive_channel_scan_completed', { sourceId: String(sourceId), sourceName: source.name, discoveryWindowDays: 90, candidateLimit: 90, candidateCount: 0, newlyDiscovered: entries.length, viewershipTop10: 0, newQueueEntries: 0 });
     return { inspected: 0, matched: 0, queued: 0 };
   }
   const profileValues = computeProfile(videos, now);
@@ -666,15 +665,14 @@ async function processAdaptiveChannel(source, entries, { trending = false } = {}
     surgeThresholdPerDay: surgeThreshold
   } })));
   const queueSelection = new Map();
-  let detectedForQueue = ranked.recent.length + ranked.engagement.length;
+  let detectedForQueue = ranked.viewership.length;
   if (trending) {
     const dailyCapacity = profile.projectedUploadsNext15Days || 0;
     const queueableSurges = surges.slice(0, dailyCapacity);
     for (const item of queueableSurges) queueSelection.set(item.youtubeId, ['trending-view-surge']);
     detectedForQueue = surges.length;
   } else {
-    for (const item of ranked.recent) queueSelection.set(item.youtubeId, [`adaptive-recent-top-10-rank-${item.rank}`]);
-    for (const item of ranked.engagement) queueSelection.set(item.youtubeId, [...(queueSelection.get(item.youtubeId) || []), `adaptive-engagement-top-10-rank-${item.rank}`]);
+    for (const item of ranked.viewership) queueSelection.set(item.youtubeId, [`adaptive-viewership-top-10-rank-${item.rank}`]);
   }
   const rejectedSelections = new Map();
   for (const [id] of queueSelection) {
@@ -698,15 +696,14 @@ async function processAdaptiveChannel(source, entries, { trending = false } = {}
   const queueStates = new Map(queueItems.map(item => [item.youtubeId, `${item.approvalStatus}/${item.status}`]));
   const withQueueStatus = list => list.map(item => ({ ...item, queueStatus: queueStates.get(item.youtubeId) || 'NOT_QUEUED' }));
   await Promise.all([
-    ChannelRanking.updateOne({ sourceId, rankingDate, rankingType: 'recent' }, { $set: { sourceId, channelId: profile.channelId, channelName: profile.channelName, rankingDate, rankingType: 'recent', entries: withQueueStatus(annotate(ranked.recent)) } }, { upsert: true }),
-    ChannelRanking.updateOne({ sourceId, rankingDate, rankingType: 'engagement' }, { $set: { sourceId, channelId: profile.channelId, channelName: profile.channelName, rankingDate, rankingType: 'engagement', entries: withQueueStatus(annotate(ranked.engagement)) } }, { upsert: true }),
+    ChannelRanking.updateOne({ sourceId, rankingDate, rankingType: 'viewership' }, { $set: { sourceId, channelId: profile.channelId, channelName: profile.channelName, rankingDate, rankingType: 'viewership', entries: withQueueStatus(annotate(ranked.viewership)) } }, { upsert: true }),
     Source.updateOne({ _id: sourceId }, { $set: { adaptiveLastRunAt: seenAt } })
   ]);
   source.adaptiveLastRunAt = seenAt;
   logger.info('adaptive_channel_scan_completed', {
-    sourceId: String(sourceId), sourceName: source.name, discoveryWindowDays: 90, candidateCount: videos.length, newlyDiscovered: entries.length,
+    sourceId: String(sourceId), sourceName: source.name, discoveryWindowDays: 90, candidateLimit: 90, candidateCount: videos.length, newlyDiscovered: entries.length,
     statisticsUpdated: videos.length, minimumViewsThreshold: profile.minimumViewsThreshold, thresholdSampleSize: profile.thresholdSampleSize,
-    thresholdProvisional: profile.thresholdProvisional, recentTop10: ranked.recent.length, engagementTop10: ranked.engagement.length,
+    thresholdProvisional: profile.thresholdProvisional, viewershipTop10: ranked.viewership.length,
     trending, viewSurges: surges.length, surgeThresholdPerDay: surgeThreshold,
     projectedUploadsNext15Days: profile.projectedUploadsNext15Days, uploadRateReliable: profile.uploadRateReliable, newQueueEntries
   });

@@ -209,16 +209,15 @@ app.get('/api/adaptive/:sourceId', async (req, res, next) => {
     const source = await Source.findById(req.params.sourceId).select('name type adaptiveDiscoveryEnabled adaptiveLastRunAt').lean();
     if (!source) return res.status(404).json({ error: 'Source not found' });
     if (!source.adaptiveDiscoveryEnabled) return res.status(409).json({ error: 'Adaptive discovery is not enabled for this source' });
-    const [profile, recent, engagement] = await Promise.all([
+    const [profile, viewership] = await Promise.all([
       ChannelProfile.findOne({ sourceId: source._id }).lean(),
-      ChannelRanking.findOne({ sourceId: source._id, rankingType: 'recent' }).sort({ rankingDate: -1 }).lean(),
-      ChannelRanking.findOne({ sourceId: source._id, rankingType: 'engagement' }).sort({ rankingDate: -1 }).lean()
+      ChannelRanking.findOne({ sourceId: source._id, rankingType: 'viewership' }).sort({ rankingDate: -1 }).lean()
     ]);
-    const ids = [...new Set([...(recent?.entries || []), ...(engagement?.entries || [])].map(item => item.youtubeId))];
+    const ids = [...new Set((viewership?.entries || []).map(item => item.youtubeId))];
     const queue = await QueuedVideo.find({ youtubeId: { $in: ids } }).select('youtubeId status approvalStatus').lean();
     const queueState = new Map(queue.map(item => [item.youtubeId, `${item.approvalStatus}/${item.status}`]));
     const currentQueueState = entries => (entries || []).map(item => ({ ...item, queueStatus: queueState.get(item.youtubeId) || 'NOT_QUEUED' }));
-    res.json({ source, profile, rankings: { recent: currentQueueState(recent?.entries), recentRankingDate: recent?.rankingDate || null, engagement: currentQueueState(engagement?.entries), engagementRankingDate: engagement?.rankingDate || null } });
+    res.json({ source, profile, rankings: { viewership: currentQueueState(viewership?.entries), viewershipRankingDate: viewership?.rankingDate || null } });
   } catch (error) { next(error); }
 });
 app.get('/api/trending', async (_req, res, next) => {
