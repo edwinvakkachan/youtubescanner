@@ -137,6 +137,7 @@ const adaptiveVideoSchema = new Schema({
   lastDailyViewGrowth: { type: Number, default: null },
   lastDailyLikeGrowth: { type: Number, default: null }, viewSurge: { type: Boolean, default: false },
   viewSurgeDetectedAt: { type: Date, default: null }, viewVelocityPerDay: { type: Number, default: null },
+  typicalViews: { type: Number, default: null }, viewershipScore: { type: Number, default: null }, viewershipScoreUpdatedAt: { type: Date, default: null },
   surgeThresholdPerDay: { type: Number, default: null }
 }, { timestamps: false, collection: 'adaptive_channel_videos' });
 adaptiveVideoSchema.index({ sourceId: 1, youtubeId: 1 }, { unique: true });

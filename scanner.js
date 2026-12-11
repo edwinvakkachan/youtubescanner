@@ -633,6 +633,9 @@ async function processAdaptiveChannel(source, entries, { trending = false } = {}
       ChannelProfile.findOneAndUpdate({ sourceId }, { $set: { ...emptyProfile, sourceId, channelId: '', channelName: source.name } }, { upsert: true, new: true }),
       ChannelRanking.updateOne({ sourceId, rankingDate, rankingType: 'viewership' }, { $set: { sourceId, channelId: '', channelName: source.name, rankingDate, rankingType: 'viewership', entries: [] } }, { upsert: true })
     ]);
+    await AdaptiveVideo.updateMany({ sourceId, viewershipScore: { $ne: null } }, {
+      $set: { typicalViews: null, viewershipScore: null, viewershipScoreUpdatedAt: seenAt }
+    });
     await Source.updateOne({ _id: sourceId }, { $set: { adaptiveLastRunAt: seenAt } });
     source.adaptiveLastRunAt = seenAt;
     logger.info('adaptive_channel_scan_completed', { sourceId: String(sourceId), sourceName: source.name, discoveryWindowDays: 90, candidateLimit: 90, candidateCount: 0, newlyDiscovered: entries.length, viewershipTop10: 0, newQueueEntries: 0 });
@@ -653,6 +656,7 @@ async function processAdaptiveChannel(source, entries, { trending = false } = {}
     $set: { ...profileValues, sourceId, channelId: entries.find(entry => entry.channel_id)?.channel_id || '', channelName: source.name }
   }, { upsert: true, new: true }).lean();
   const ranked = rankVideos(videos, profile);
+  const typicalViews = Number.isFinite(profile.medianViews) ? profile.medianViews : null;
   const velocities = videos.map(video => video.viewVelocityPerDay).filter(Number.isFinite).filter(value => value >= 0);
   const velocityMedian = median(velocities) ?? 0;
   const velocityMad = median(velocities.map(value => Math.abs(value - velocityMedian))) ?? 0;
@@ -660,10 +664,20 @@ async function processAdaptiveChannel(source, entries, { trending = false } = {}
   const surges = trending ? videos.filter(video => Number.isFinite(video.viewVelocityPerDay) && video.viewVelocityPerDay > surgeThreshold)
     .sort((a, b) => b.viewVelocityPerDay - a.viewVelocityPerDay) : [];
   await Promise.all(videos.map(video => AdaptiveVideo.updateOne({ _id: video._id }, { $set: {
+    typicalViews,
+    viewershipScore: Number.isFinite(video.views) && typicalViews > 0 ? video.views / typicalViews : null,
+    viewershipScoreUpdatedAt: seenAt,
     viewSurge: surges.some(item => item.youtubeId === video.youtubeId),
     viewSurgeDetectedAt: surges.some(item => item.youtubeId === video.youtubeId) ? seenAt : null,
     surgeThresholdPerDay: surgeThreshold
   } })));
+  const scoredVideoIds = videos.map(video => video.youtubeId);
+  await AdaptiveVideo.updateMany({ sourceId, viewershipScore: { $ne: null }, $or: [
+    { publishedAt: { $lt: monthsAgoDate(3, now) } },
+    { youtubeId: { $nin: scoredVideoIds } }
+  ] }, {
+    $set: { typicalViews: null, viewershipScore: null, viewershipScoreUpdatedAt: seenAt }
+  });
   const queueSelection = new Map();
   let detectedForQueue = ranked.viewership.length;
   if (trending) {
@@ -812,7 +826,8 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
   try {
     if (source.dailyTopVideosEnabled === true || source.adaptiveDiscoveryEnabled === true || source.trendingDiscoveryEnabled === true) {
       if (source.type !== 'channel') throw new Error('Adaptive, Daily Top Videos, and Trending discovery are available for channel sources only');
-      if (!forceAdaptive && source.adaptiveLastRunAt && Date.now() - new Date(source.adaptiveLastRunAt).getTime() < 24 * 3600000) {
+      const dailyMode = source.dailyTopVideosEnabled === true || source.trendingDiscoveryEnabled === true;
+      if (!forceAdaptive && dailyMode && source.adaptiveLastRunAt && Date.now() - new Date(source.adaptiveLastRunAt).getTime() < 24 * 3600000) {
         logger.info('adaptive_channel_scan_skipped_daily_limit', { sourceId: sourceKey, sourceName: source.name, lastRunAt: new Date(source.adaptiveLastRunAt).toISOString() });
         const completedAt = new Date();
         await ScanHistory.updateOne({ _id: history._id }, { $set: { completedAt, status: 'COMPLETED', errorCount: 0, errorDetails: [] } });
@@ -965,10 +980,9 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
 }
 async function scanAllUnlocked(deadlineAt = null) {
     await migrateLegacyThumbnailSetting();
-    const adaptiveDueAt = new Date(Date.now() - 24 * 3600000);
     const sources = await Source.find({ enabled: true, $or: [
-      { $and: [{ adaptiveDiscoveryEnabled: { $ne: true } }, { trendingDiscoveryEnabled: { $ne: true } }, { dailyTopVideosEnabled: { $ne: true } }] },
-      { adaptiveLastRunAt: null }, { adaptiveLastRunAt: { $lte: adaptiveDueAt } }
+      { $and: [{ trendingDiscoveryEnabled: { $ne: true } }, { dailyTopVideosEnabled: { $ne: true } }] },
+      { adaptiveLastRunAt: null }, { adaptiveLastRunAt: { $lte: new Date(Date.now() - 24 * 3600000) } }
     ] }).sort({ createdAt: 1 }).lean();
     logger.info('full_scan_started', { enabledSources: sources.length, defaultMaxEntriesPerSource: LIMIT, perSourceLimitsEnabled: true, adaptiveDailyFrequency: true });
     const results = [];
