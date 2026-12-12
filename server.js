@@ -6,6 +6,7 @@ const { connectDB } = require('./db');
 const { Source, QueuedVideo, ScanHistory, ScannedVideoHistory, ScanCheckpoint, GeminiPendingVideo, ScannerSettings, AdaptiveVideo, ChannelProfile, ChannelRanking, VideoStatsHistory } = require('./models');
 const scanner = require('./scanner');
 const scheduler = require('./scheduler');
+const homeAssistant = require('./home-assistant');
 const logger = require('./logger');
 const imagekit = require('./imagekit');
 const { validateRegexList } = require('./keyword-search');
@@ -331,22 +332,23 @@ app.post('/api/queue/claim', async (req, res, next) => {
       if (item) claimed.push(item);
     }
     logger.info('queue_items_claimed', { claimed: claimed.length, requested: limit, approvalStatusRequired: 'APPROVED' });
+    await homeAssistant.evaluateQueueThreshold();
     res.json({ items: claimed, total: claimed.length });
   } catch (e) { next(e); }
 });
-async function approval(req, res, next, status) { try { objectId(req.params.id); const update = status === 'APPROVED' ? { $set: { approvalStatus: status, status: 'PENDING' } } : { $set: { approvalStatus: status, status: 'AWAITING_APPROVAL' } }; const item = await QueuedVideo.findOneAndUpdate({ _id: req.params.id, status: { $in: ['AWAITING_APPROVAL', 'PENDING'] }, approvalStatus: { $ne: 'REJECTED' } }, update, { new: true }); if (!item) return res.status(409).json({ error: 'Video is missing, already rejected, or has already been claimed/sent; approval cannot be changed now' }); res.json(item); } catch (e) { next(e); } }
+async function approval(req, res, next, status) { try { objectId(req.params.id); const update = status === 'APPROVED' ? { $set: { approvalStatus: status, status: 'PENDING' } } : { $set: { approvalStatus: status, status: 'AWAITING_APPROVAL' } }; const item = await QueuedVideo.findOneAndUpdate({ _id: req.params.id, status: { $in: ['AWAITING_APPROVAL', 'PENDING'] }, approvalStatus: { $ne: 'REJECTED' } }, update, { new: true }); if (!item) return res.status(409).json({ error: 'Video is missing, already rejected, or has already been claimed/sent; approval cannot be changed now' }); await homeAssistant.evaluateQueueThreshold(); res.json(item); } catch (e) { next(e); } }
 app.post('/api/queue/:id/approve', (req, res, next) => approval(req, res, next, 'APPROVED'));
 app.post('/api/queue/:id/reject', (req, res, next) => approval(req, res, next, 'REJECTED'));
-app.post('/api/queue/bulk-approve', async (req, res, next) => { try { const ids = req.body?.ids; if (!Array.isArray(ids) || ids.length < 1 || ids.length > 500 || ids.some(id => !mongoose.isValidObjectId(id))) return res.status(400).json({ error: 'ids must contain 1 to 500 valid IDs' }); const result = await QueuedVideo.updateMany({ _id: { $in: ids }, approvalStatus: 'PENDING', status: { $in: ['AWAITING_APPROVAL', 'PENDING'] } }, { $set: { approvalStatus: 'APPROVED', status: 'PENDING' } }); res.json({ modified: result.modifiedCount }); } catch (e) { next(e); } });
-app.post('/api/queue/:id/retry', async (req, res, next) => { try { objectId(req.params.id); const base = { _id: req.params.id, status: 'FAILED', $expr: { $lt: ['$retryCount', '$maxRetries'] } }; let item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'APPROVED' }, { $set: { status: 'PENDING', lastError: '' } }, { new: true }); if (!item) item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'PENDING' }, { $set: { status: 'AWAITING_APPROVAL', lastError: '' } }, { new: true }); if (!item) return res.status(409).json({ error: 'Video is not eligible for retry' }); res.json(item); } catch (e) { next(e); } });
-app.post('/api/queue/:id/reset', async (req, res, next) => { try { objectId(req.params.id); const base = { _id: req.params.id, status: 'FAILED' }; let item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'APPROVED' }, { $set: { status: 'PENDING', retryCount: 0, lastError: '' } }, { new: true }); if (!item) item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'PENDING' }, { $set: { status: 'AWAITING_APPROVAL', retryCount: 0, lastError: '' } }, { new: true }); if (!item) return res.status(409).json({ error: 'Only non-rejected failed videos can be reset' }); res.json(item); } catch (e) { next(e); } });
-app.post('/api/queue/bulk-retry', async (req, res, next) => { try { const ids = req.body?.ids; if (ids !== undefined && (!Array.isArray(ids) || ids.length > 500 || ids.some(id => !mongoose.isValidObjectId(id)))) return res.status(400).json({ error: 'ids must contain at most 500 valid IDs' }); const base = { status: 'FAILED', $expr: { $lt: ['$retryCount', '$maxRetries'] } }; if (ids) base._id = { $in: ids }; const approved = await QueuedVideo.updateMany({ ...base, approvalStatus: 'APPROVED' }, { $set: { status: 'PENDING', lastError: '' } }); const pending = await QueuedVideo.updateMany({ ...base, approvalStatus: 'PENDING' }, { $set: { status: 'AWAITING_APPROVAL', lastError: '' } }); res.json({ modified: approved.modifiedCount + pending.modifiedCount }); } catch (e) { next(e); } });
+app.post('/api/queue/bulk-approve', async (req, res, next) => { try { const ids = req.body?.ids; if (!Array.isArray(ids) || ids.length < 1 || ids.length > 500 || ids.some(id => !mongoose.isValidObjectId(id))) return res.status(400).json({ error: 'ids must contain 1 to 500 valid IDs' }); const result = await QueuedVideo.updateMany({ _id: { $in: ids }, approvalStatus: 'PENDING', status: { $in: ['AWAITING_APPROVAL', 'PENDING'] } }, { $set: { approvalStatus: 'APPROVED', status: 'PENDING' } }); await homeAssistant.evaluateQueueThreshold(); res.json({ modified: result.modifiedCount }); } catch (e) { next(e); } });
+app.post('/api/queue/:id/retry', async (req, res, next) => { try { objectId(req.params.id); const base = { _id: req.params.id, status: 'FAILED', $expr: { $lt: ['$retryCount', '$maxRetries'] } }; let item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'APPROVED' }, { $set: { status: 'PENDING', lastError: '' } }, { new: true }); if (!item) item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'PENDING' }, { $set: { status: 'AWAITING_APPROVAL', lastError: '' } }, { new: true }); if (!item) return res.status(409).json({ error: 'Video is not eligible for retry' }); await homeAssistant.evaluateQueueThreshold(); res.json(item); } catch (e) { next(e); } });
+app.post('/api/queue/:id/reset', async (req, res, next) => { try { objectId(req.params.id); const base = { _id: req.params.id, status: 'FAILED' }; let item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'APPROVED' }, { $set: { status: 'PENDING', retryCount: 0, lastError: '' } }, { new: true }); if (!item) item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'PENDING' }, { $set: { status: 'AWAITING_APPROVAL', retryCount: 0, lastError: '' } }, { new: true }); if (!item) return res.status(409).json({ error: 'Only non-rejected failed videos can be reset' }); await homeAssistant.evaluateQueueThreshold(); res.json(item); } catch (e) { next(e); } });
+app.post('/api/queue/bulk-retry', async (req, res, next) => { try { const ids = req.body?.ids; if (ids !== undefined && (!Array.isArray(ids) || ids.length > 500 || ids.some(id => !mongoose.isValidObjectId(id)))) return res.status(400).json({ error: 'ids must contain at most 500 valid IDs' }); const base = { status: 'FAILED', $expr: { $lt: ['$retryCount', '$maxRetries'] } }; if (ids) base._id = { $in: ids }; const approved = await QueuedVideo.updateMany({ ...base, approvalStatus: 'APPROVED' }, { $set: { status: 'PENDING', lastError: '' } }); const pending = await QueuedVideo.updateMany({ ...base, approvalStatus: 'PENDING' }, { $set: { status: 'AWAITING_APPROVAL', lastError: '' } }); await homeAssistant.evaluateQueueThreshold(); res.json({ modified: approved.modifiedCount + pending.modifiedCount }); } catch (e) { next(e); } });
 let scanPromise = null;
 app.post('/api/scan', async (_req, res, next) => { try {
   if (scanPromise) return res.status(409).json({ error: 'A full scan is already running' });
   scanPromise = scanner.scanAll();
   res.status(202).json({ message: 'Scan started' });
-  scanPromise.catch(e => console.error('[api] scan error:', e.message)).finally(() => { scanPromise = null; });
+  scanPromise.then(() => homeAssistant.evaluateQueueThreshold()).catch(e => console.error('[api] scan error:', e.message)).finally(() => { scanPromise = null; });
 } catch (e) { next(e); } });
 app.post('/api/scan/:sourceId', async (req, res, next) => { try {
   objectId(req.params.sourceId);
@@ -354,7 +356,9 @@ app.post('/api/scan/:sourceId', async (req, res, next) => { try {
   // the dashboard request open. ScanHistory is written by scanSource.
   const sourceId = req.params.sourceId;
   res.status(202).json({ message: 'Scan started', sourceId });
-  setImmediate(() => scanner.scanOne(sourceId).catch(error => logger.error('source_scan_background_failed', { sourceId, message: error.message })));
+  setImmediate(() => scanner.scanOne(sourceId)
+    .then(() => homeAssistant.evaluateQueueThreshold())
+    .catch(error => logger.error('source_scan_background_failed', { sourceId, message: error.message })));
 } catch (e) { next(e); } });
 app.get('/api/scan-history', async (req, res, next) => { try { const page = Math.max(1, Number.parseInt(req.query.page || '1', 10) || 1); const limit = Math.max(1, Math.min(100, Number.parseInt(req.query.limit || '50', 10) || 50)); const sort = requestedSort(req, { startedAt: 'startedAt', sourceName: 'sourceName', matched: 'matched', errors: 'errorCount' }, { startedAt: -1 }); if (!sort) return res.status(400).json({ error: 'Invalid scan history sort or order' }); const [items, total] = await Promise.all([ScanHistory.find().sort(sort).skip((page - 1) * limit).limit(limit).lean(), ScanHistory.countDocuments()]); res.json({ items, total, page, limit }); } catch (e) { next(e); } });
 app.get('/api/scan-history/:sourceId', async (req, res, next) => { try { objectId(req.params.sourceId); res.json(await ScanHistory.find({ sourceId: req.params.sourceId }).sort({ startedAt: -1 }).limit(100).lean()); } catch (e) { next(e); } });
@@ -419,6 +423,7 @@ async function start() {
   const port = Number(process.env.PORT || 3000);
   app.listen(port, '0.0.0.0', () => logger.info('server_listening', { port, trustedLanOnly: true }));
   await scheduler.startScheduler();
+  homeAssistant.start();
 }
 if (require.main === module) start().catch(err => { logger.error('server_startup_failed', { message: err.message, stack: err.stack }); process.exit(1); });
 module.exports = app;
