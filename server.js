@@ -393,7 +393,7 @@ app.put('/api/settings/scan', async (req, res, next) => {
     }
     if ('scanIntervalMinutes' in req.body) {
       const value = req.body.scanIntervalMinutes;
-      if (!Number.isInteger(value) || value < 1 || value > 10080) return res.status(400).json({ error: 'scanIntervalMinutes must be an integer from 1 to 10080' });
+      if (!Number.isInteger(value) || value < 1 || value > 15) return res.status(400).json({ error: 'scanIntervalMinutes must be an integer from 1 to 15' });
       updates.scanIntervalMinutes = value;
     }
     if (!Object.keys(updates).length) return res.status(400).json({ error: 'Provide autoScanEnabled or scanIntervalMinutes' });
