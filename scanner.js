@@ -125,7 +125,7 @@ function runYtDlp(source, limit, stopAfterVideoId = '', checkpoint = [], url = s
       if (settled) return;
       settled = true;
       checkpointWrites.then(() => {
-      if (timedOut) return reject(new Error(remainingScanMs() <= 0 ? 'Daily 9 pm scan cutoff reached' : `yt-dlp timed out after ${YT_DLP_TIMEOUT_MINUTES} minutes`));
+      if (timedOut) return reject(new Error(remainingScanMs() <= 0 ? 'Scan deadline reached' : `yt-dlp timed out after ${YT_DLP_TIMEOUT_MINUTES} minutes`));
       if (code !== 0 && entries.length) logger.warn('ytdlp_partial_exit', { sourceId: String(source._id), sourceName: source.name, exitCode: code, metadataEntriesReceived: entries.length, stderr: stderr.trim().slice(-2000) });
       if (code !== 0 && !entries.length) {
         const unavailableLines = stderr.split(/\r?\n/).filter(line => /\[youtube\].*(?:This video is not available|Private video|Video unavailable)/i.test(line));
@@ -225,7 +225,7 @@ function runAdaptiveFeed(source, url, contentType, target, cutoffDate) {
     child.on('error', error => { if (!settled) { settled = true; clearTimers(); reject(error); } });
     child.on('close', code => {
       clearTimers(); if (settled) return; settled = true;
-      if (timedOut) return reject(new Error(remainingScanMs() <= 0 ? 'Daily 9 pm scan cutoff reached' : `Adaptive yt-dlp discovery timed out after ${YT_DLP_TIMEOUT_MINUTES} minutes`));
+      if (timedOut) return reject(new Error(remainingScanMs() <= 0 ? 'Scan deadline reached' : `Adaptive yt-dlp discovery timed out after ${YT_DLP_TIMEOUT_MINUTES} minutes`));
       if (code !== 0 && !entries.length && !stopReason) {
         const unavailableLines = stderr.split(/\r?\n/).filter(line => /\[youtube\].*(?:This video is not available|Private video|Video unavailable)/i.test(line));
         if (unavailableLines.length) {
@@ -978,37 +978,40 @@ async function scanSource(source, { forceAdaptive = false } = {}) {
     await Source.updateOne({ _id: source._id, scanLockToken: lockToken }, { $set: { scanLockUntil: null, scanLockToken: null } }).catch(() => {});
   }
 }
-async function scanAllUnlocked(deadlineAt = null, dayStart = null) {
+async function scanAllUnlocked(scanIntervalMinutes = 240, force = false) {
     await migrateLegacyThumbnailSetting();
-    const completedSourceIds = dayStart ? await ScanHistory.distinct('sourceId', {
-      startedAt: { $gte: dayStart }, status: { $in: ['COMPLETED', 'PARTIAL'] }
-    }) : [];
-    const sources = await Source.find({ enabled: true, ...(dayStart ? { _id: { $nin: completedSourceIds } } : {}) }).sort({ createdAt: 1 }).lean();
-    logger.info('full_scan_started', { enabledSources: sources.length, defaultMaxEntriesPerSource: LIMIT, perSourceLimitsEnabled: true, adaptiveDailyFrequency: true });
+    const dueBefore = new Date(Date.now() - Math.max(1, scanIntervalMinutes) * 60 * 1000);
+    const sources = await Source.find({ enabled: true, ...(force ? {} : { $or: [
+      { lastScannedAt: null }, { lastScannedAt: { $exists: false } }, { lastScannedAt: { $lte: dueBefore } }
+    ] }) }).lean();
+    const priorityRank = { HIGH: 0, NORMAL: 1, LOW: 2 };
+    const priorityBoost = { HIGH: 0.25, NORMAL: 0.1, LOW: 0 };
+    const intervalMs = Math.max(1, scanIntervalMinutes) * 60 * 1000;
+    sources.sort((a, b) => {
+      const aAt = a.lastScannedAt ? new Date(a.lastScannedAt).getTime() : 0;
+      const bAt = b.lastScannedAt ? new Date(b.lastScannedAt).getTime() : 0;
+      const aScore = aAt - intervalMs * (priorityBoost[a.priority] || 0);
+      const bScore = bAt - intervalMs * (priorityBoost[b.priority] || 0);
+      return aScore - bScore || (priorityRank[a.priority] ?? 1) - (priorityRank[b.priority] ?? 1) || new Date(a.createdAt) - new Date(b.createdAt);
+    });
+    logger.info('due_source_scan_started', { dueSources: sources.length, scanIntervalMinutes, priorityOrder: 'oldest due first with HIGH priority preference', perSourceLimitsEnabled: true });
     const results = [];
     for (const source of sources) {
-      if (deadlineAt && Date.now() >= deadlineAt.getTime()) {
-        logger.warn('automatic_scan_deadline_reached', { deadlineAt: deadlineAt.toISOString(), remainingSources: sources.length - results.length });
-        break;
-      }
-      results.push(await scanSource(source));
+      results.push(await scanSource(source, { forceAdaptive: true }));
       // Retry quota-limited Gemini videos before the next source starts.
-      if (deadlineAt && Date.now() >= deadlineAt.getTime()) break;
       await processPendingGemini(source);
     }
-    logger.info('full_scan_completed', { sourceCount: results.length, scanned: results.filter(item => !item.skipped).length, skipped: results.filter(item => item.skipped).length });
+    logger.info('due_source_scan_completed', { dueSources: sources.length, scanned: results.filter(item => !item.skipped).length, skipped: results.filter(item => item.skipped).length, failed: results.filter(item => item.error).length });
     return results;
 }
-async function scanAll({ deadlineAt = null, dayStart = null } = {}) {
+async function scanAll({ scanIntervalMinutes = 240, force = false } = {}) {
   return withGlobalScanLock(async () => {
-    const previousDeadline = scanDeadlineAt;
-    scanDeadlineAt = deadlineAt instanceof Date ? deadlineAt : null;
-    try { return await scanAllUnlocked(scanDeadlineAt, dayStart); }
-    finally { scanDeadlineAt = previousDeadline; }
+    try { return await scanAllUnlocked(scanIntervalMinutes, force); }
+    finally { scanDeadlineAt = null; }
   });
 }
 async function scanOneUnlocked(id) {
-  if (scanDeadlineAt && Date.now() >= scanDeadlineAt.getTime()) throw Object.assign(new Error('Daily 9 pm scan cutoff reached before this source started'), { status: 409 });
+  if (scanDeadlineAt && Date.now() >= scanDeadlineAt.getTime()) throw Object.assign(new Error('Scan deadline reached before this source started'), { status: 409 });
   await migrateLegacyThumbnailSetting();
   const source = await Source.findById(id).lean();
   if (!source) { const err = new Error('Source not found'); err.status = 404; throw err; }
@@ -1052,7 +1055,7 @@ if (require.main === module) {
   const { connectDB } = require('./db');
   connectDB().then(async () => {
     logger.info('scanner_process_started', { mongodb: 'connected' });
-    const result = await scanAll();
+    const result = await scanAll({ force: true });
     logger.info('scanner_process_finished', { sourceCount: result.length });
     await require('mongoose').disconnect();
   }).catch(err => { logger.error('scanner_process_failed', { message: err.message, stack: err.stack }); process.exitCode = 1; });
