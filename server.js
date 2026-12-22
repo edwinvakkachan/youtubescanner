@@ -92,6 +92,15 @@ function requestedSort(req, allowed, fallback) {
   return result;
 }
 app.get('/api/health', (_req, res) => res.json({ ok: true, database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected' }));
+app.get('/api/settings/cookies', async (_req, res, next) => { try { const settings = await ScannerSettings.findById('global').select('+youtubeCookies').lean(); res.json({ configured: Boolean(settings?.youtubeCookies) }); } catch (error) { next(error); } });
+app.put('/api/settings/cookies', express.text({ type: 'text/plain', limit: '2mb' }), async (req, res, next) => { try {
+  const cookies = String(req.body || '').trim();
+  if (!cookies || !(/# Netscape HTTP Cookie File|# HTTP Cookie File/.test(cookies) && cookies.split(/\r?\n/).some(line => line && !line.startsWith('#') && line.split('\t').length >= 7))) throw Object.assign(new Error('Choose a valid Netscape cookies.txt file exported from your browser'), { status: 400 });
+  await ScannerSettings.findByIdAndUpdate('global', { $set: { youtubeCookies: cookies } }, { upsert: true, setDefaultsOnInsert: true });
+  logger.info('youtube_cookies_saved');
+  res.json({ configured: true });
+} catch (error) { next(error); } });
+app.delete('/api/settings/cookies', async (_req, res, next) => { try { await ScannerSettings.findByIdAndUpdate('global', { $set: { youtubeCookies: '' } }, { upsert: true, setDefaultsOnInsert: true }); logger.info('youtube_cookies_removed'); res.json({ configured: false }); } catch (error) { next(error); } });
 app.get('/api/sources', async (_req, res, next) => { try {
   const [sources, recentScans] = await Promise.all([
     Source.find().sort({ type: 1, name: 1 }).lean(),

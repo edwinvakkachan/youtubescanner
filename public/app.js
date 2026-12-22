@@ -100,12 +100,13 @@ async function stats() {
 }
 function shell(title, subtitle, right = '') { $('#heading').textContent = title; $('#crumb').textContent = `WORKSPACE / ${title.toUpperCase()}`; return `<div class="panel"><div class="panelhead"><div><h2>${title}</h2><p>${subtitle}</p></div>${right}</div>`; }
 async function renderOverview() {
-  const [latest, history, settings] = await Promise.all([
-    api('/api/queue?limit=8&page=1'), api('/api/scan-history?limit=5&page=1'), api('/api/settings/scan')
+  const [latest, history, settings, cookieSettings] = await Promise.all([
+    api('/api/queue?limit=8&page=1'), api('/api/scan-history?limit=5&page=1'), api('/api/settings/scan'), api('/api/settings/cookies')
   ]);
   const nextScan = settings.nextScanAt ? new Date(settings.nextScanAt).toLocaleString() : 'Automatic scanning is paused';
   const schedulePanel = `<div class="panel"><div class="panelhead"><div><h2>Automatic scanning</h2><p>Enabled sources are scanned continuously; manual scans are always allowed</p></div>${badge(settings.autoScanEnabled ? 'ENABLED' : 'DISABLED')}</div><form id="scanSettingsForm" class="toolbar"><label class="schedule-enable"><input name="autoScanEnabled" type="checkbox" ${settings.autoScanEnabled ? 'checked' : ''}> Enable automatic scans</label><label class="schedule-interval">Per source interval (minutes)<input name="scanIntervalMinutes" type="number" min="1" max="10080" value="${settings.scanIntervalMinutes}" required></label><button class="button primary">Save schedule</button></form><p class="sub schedule-next">Next due-source check: ${escapeHtml(nextScan)} · Default interval is 240 minutes (4 hours). Oldest due sources run first, with a preference for HIGH priority. The interval is stored in MongoDB; there is no time-of-day limit.</p></div>`;
-  $('#content').innerHTML = `${schedulePanel}${shell('Recent discoveries', 'Latest videos added to the unique discovery queue', '<button class="button" data-goto="queue">View import queue</button>')}${videoRows(latest.items, 'none')}</div><div class="panel"><div class="panelhead"><div><h2>Recent scans</h2><p>Latest source scan activity</p></div><button class="button" data-goto="history">All scan history</button></div>${history.items.length ? `<div class="tablewrap"><table><thead><tr><th>Source</th><th>Status</th><th>Inspected</th><th>Matched</th><th>Errors</th><th>Started</th></tr></thead><tbody>${history.items.map(x => `<tr><td><b>${escapeHtml(x.sourceName)}</b><div class="sub">${escapeHtml(x.sourceType)}</div></td><td>${badge(x.status)}</td><td>${x.inspected}</td><td>${x.matched}</td><td>${x.errorCount ?? x.errors ?? 0}</td><td>${x.startedAt ? new Date(x.startedAt).toLocaleString() : '—'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No scans have run.</div>'}</div>`;
+  const cookiePanel = `<div class="panel"><div class="panelhead"><div><h2>YouTube cookies</h2><p>${cookieSettings.configured ? 'Cookies are configured and will be used for scans.' : 'Upload a browser-exported cookies.txt to handle YouTube sign-in checks.'}</p></div>${badge(cookieSettings.configured ? 'CONFIGURED' : 'OPTIONAL')}</div><form id="cookieSettingsForm" class="toolbar"><input type="file" name="cookies" accept=".txt,text/plain" required><button class="button primary">Upload cookies</button>${cookieSettings.configured ? '<button class="button" type="button" id="removeCookies">Remove cookies</button>' : ''}</form><p class="sub">Export cookies in Netscape cookies.txt format while signed in to YouTube. Cookies are stored in the database and passed to yt-dlp. Replace them when they expire.</p></div>`;
+  $('#content').innerHTML = `${schedulePanel}${cookiePanel}${shell('Recent discoveries', 'Latest videos added to the unique discovery queue', '<button class="button" data-goto="queue">View import queue</button>')}${videoRows(latest.items, 'none')}</div><div class="panel"><div class="panelhead"><div><h2>Recent scans</h2><p>Latest source scan activity</p></div><button class="button" data-goto="history">All scan history</button></div>${history.items.length ? `<div class="tablewrap"><table><thead><tr><th>Source</th><th>Status</th><th>Inspected</th><th>Matched</th><th>Errors</th><th>Started</th></tr></thead><tbody>${history.items.map(x => `<tr><td><b>${escapeHtml(x.sourceName)}</b><div class="sub">${escapeHtml(x.sourceType)}</div></td><td>${badge(x.status)}</td><td>${x.inspected}</td><td>${x.matched}</td><td>${x.errorCount ?? x.errors ?? 0}</td><td>${x.startedAt ? new Date(x.startedAt).toLocaleString() : '—'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">No scans have run.</div>'}</div>`;
 }
 async function renderSources() {
   const sources = await api('/api/sources');
@@ -459,6 +460,18 @@ $('#sourceForm').addEventListener('submit', async e => {
   }
 });
 $('#content').addEventListener('submit', async e => {
+  if (e.target.id === 'cookieSettingsForm') {
+    e.preventDefault();
+    try {
+      const file = e.target.elements.cookies.files[0];
+      if (!file) throw new Error('Choose a cookies.txt file');
+      const response = await fetch('/api/settings/cookies', { method: 'PUT', headers: { 'Content-Type': 'text/plain' }, body: await file.text() });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || 'Cookie upload failed');
+      toast('YouTube cookies saved'); await render();
+    } catch (err) { toast(err.message, true); }
+    return;
+  }
   if (e.target.id !== 'scanSettingsForm') return;
   e.preventDefault();
   const form = e.target;
@@ -468,6 +481,7 @@ $('#content').addEventListener('submit', async e => {
     await render();
   } catch (err) { toast(err.message, true); }
 });
+$('#content').addEventListener('click', async e => { if (e.target.id !== 'removeCookies') return; try { await api('/api/settings/cookies', { method: 'DELETE' }); toast('YouTube cookies removed'); await render(); } catch (err) { toast(err.message, true); } });
 $('#closeDialog').onclick = $('#cancelDialog').onclick = () => $('#sourceDialog').close();
 $('#scanAll').onclick = async () => { try { await api('/api/scan', { method: 'POST' }); toast('Full scan started. Results appear in Scan History.'); } catch (err) { toast(err.message, true); } };
 render().catch(err => toast(`Dashboard could not load: ${err.message}`, true));
