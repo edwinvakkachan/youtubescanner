@@ -2,6 +2,7 @@
 const mongoose = require('mongoose');
 const { Schema } = mongoose;
 const defaultVideosPerScan = Math.min(10000, Math.max(1, Number.parseInt(process.env.VIDEOS_PER_SOURCE || '50', 10) || 50));
+const logRetentionDays = Math.max(1, Number.parseInt(process.env.LOG_RETENTION_DAYS || '30', 10) || 30);
 const visualReferenceSchema = new Schema({
   fileId: { type: String, required: true },
   url: { type: String, required: true },
@@ -14,6 +15,9 @@ const sourceSchema = new Schema({
   url: { type: String, required: true, trim: true },
   type: { type: String, required: true, enum: ['channel', 'playlist', 'shorts'] },
   videosPerScan: { type: Number, default: defaultVideosPerScan, min: 1, max: 10000 },
+  minDurationSeconds: { type: Number, default: null, min: 0 },
+  maxDurationSeconds: { type: Number, default: null, min: 0 },
+  scanContentType: { type: String, enum: ['VIDEOS', 'SHORTS', 'BOTH'], default: 'VIDEOS' },
   adaptiveDiscoveryEnabled: { type: Boolean, default: false },
   trendingDiscoveryEnabled: { type: Boolean, default: false },
   dailyTopVideosEnabled: { type: Boolean, default: false },
@@ -23,6 +27,7 @@ const sourceSchema = new Schema({
   scanDescription: { type: Boolean, default: true },
   thumbnailGeminiEnabled: { type: Boolean, default: false },
   geminiLastScannedVideoId: { type: String, default: '' },
+  geminiPendingVideos: { type: [{ youtubeId: String, title: String, description: String, thumbnail: String, upload_date: String, release_date: String, duration: Number, url: String, webpage_url: String }], default: [] },
   visualMatchEnabled: { type: Boolean, default: false },
   visualMatchAutoApprove: { type: Boolean, default: true },
   visualMatchAction: { type: String, enum: ['ACCEPT', 'REJECT'], default: 'ACCEPT' },
@@ -40,6 +45,7 @@ const sourceSchema = new Schema({
   autoApproveVideos: { type: Boolean, default: false },
   enabled: { type: Boolean, default: true },
   lastScannedAt: { type: Date, default: null },
+  scanCursorVideoId: { type: String, default: '' },
   scanLockUntil: { type: Date, default: null, select: false },
   scanLockToken: { type: String, default: null, select: false }
 }, { timestamps: true });
@@ -81,35 +87,64 @@ const historySchema = new Schema({
 }, { timestamps: true });
 historySchema.index({ sourceId: 1, startedAt: -1 });
 historySchema.index({ startedAt: -1 });
+historySchema.index({ startedAt: 1 }, { expireAfterSeconds: logRetentionDays * 86400 });
 
 const scannedVideoHistorySchema = new Schema({
-  scanId: { type: Schema.Types.ObjectId, required: true }, sourceId: { type: Schema.Types.ObjectId, required: true },
-  youtubeId: { type: String, required: true }, title: { type: String, default: '' }, url: { type: String, default: '' }, thumbnail: { type: String, default: '' },
-  scannedAt: { type: Date, required: true }, result: { type: String, enum: ['MATCHED', 'KEYWORD_REJECTED', 'GEMINI_REJECTED', 'ERROR', 'SKIPPED'], required: true },
-  rejectionReason: { type: String, default: '' }, matchedKeywords: { type: [String], default: [] }
-}, { timestamps: true, collection: 'scanned_video_history' });
+  sourceId: { type: Schema.Types.ObjectId, required: true }, youtubeId: { type: String, required: true },
+  scannedAt: { type: Date, required: true }, result: { type: String, enum: ['MATCHED', 'KEYWORD_REJECTED', 'DURATION_REJECTED', 'GEMINI_REJECTED', 'ERROR', 'SKIPPED'], required: true }
+}, { timestamps: false, collection: 'scanned_video_history' });
+
+// Metadata received before a yt-dlp timeout is retained so the next scan can
+// continue the same batch. Store entries separately to avoid MongoDB's 16 MB
+// document limit for large channel feeds.
+const scanCheckpointSchema = new Schema({
+  sourceId: { type: Schema.Types.ObjectId, required: true },
+  position: { type: Number, required: true },
+  youtubeId: { type: String, required: true },
+  metadata: { type: Schema.Types.Mixed, required: true }
+}, { collection: 'scan_checkpoints' });
+scanCheckpointSchema.index({ sourceId: 1, position: 1 });
+scanCheckpointSchema.index({ sourceId: 1, youtubeId: 1 }, { unique: true });
 scannedVideoHistorySchema.index({ sourceId: 1, scannedAt: -1 });
-scannedVideoHistorySchema.index({ scanId: 1, scannedAt: -1 });
+scannedVideoHistorySchema.index({ scannedAt: 1 }, { expireAfterSeconds: logRetentionDays * 86400 });
+
+const geminiPendingVideoSchema = new Schema({
+  sourceId: { type: Schema.Types.ObjectId, required: true }, youtubeId: { type: String, required: true },
+  title: { type: String, default: '' }, description: { type: String, default: '' }, thumbnail: { type: String, default: '' },
+  upload_date: { type: String, default: '' }, release_date: { type: String, default: '' }, duration: { type: Number, default: null },
+  url: { type: String, default: '' }, webpage_url: { type: String, default: '' }, lastError: { type: String, default: '' },
+  attempts: { type: Number, default: 0 }, lastAttemptAt: { type: Date, default: null }
+}, { timestamps: true, collection: 'gemini_pending_videos' });
+geminiPendingVideoSchema.index({ sourceId: 1, youtubeId: 1 }, { unique: true });
 
 const scannerSettingsSchema = new Schema({
   _id: { type: String, default: 'global' },
   autoScanEnabled: { type: Boolean, default: true },
-  scanIntervalMinutes: { type: Number, default: 360, min: 1, max: 10080 }
+  scanIntervalMinutes: { type: Number, default: 240, min: 1, max: 10080 },
+  homeAssistantQueueAlertActive: { type: Boolean, default: false },
+  homeAssistantQueueAlertPendingUntil: { type: Date, default: null },
+  homeAssistantQueueAlertPendingToken: { type: String, default: null },
+  homeAssistantQueueAlertTriggeredAt: { type: Date, default: null },
+  homeAssistantQueueAlertCount: { type: Number, default: null }
 }, { timestamps: true, collection: 'scanner_settings' });
+
+const scanCoordinatorSchema = new Schema({
+  _id: { type: String, default: 'global' },
+  lockToken: { type: String, default: null },
+  lockUntil: { type: Date, default: null }
+}, { timestamps: true, collection: 'scan_coordinator' });
 
 const adaptiveVideoSchema = new Schema({
   sourceId: { type: Schema.Types.ObjectId, required: true }, youtubeId: { type: String, required: true },
-  channelId: { type: String, default: '' }, channelName: { type: String, default: '' }, title: { type: String, default: '' },
-  description: { type: String, default: '' }, thumbnail: { type: String, default: '' }, videoUrl: { type: String, default: '' },
-  publishedAt: { type: Date, required: true }, duration: { type: Number, default: null },
+  publishedAt: { type: Date, required: true },
   contentType: { type: String, enum: ['video', 'short'], default: 'video' },
   views: { type: Number, default: null }, likes: { type: Number, default: null }, comments: { type: Number, default: null },
-  engagementRate: { type: Number, default: null }, engagementIncomplete: { type: Boolean, default: true },
-  statsUpdatedAt: { type: Date, default: null }, lastDailyViewGrowth: { type: Number, default: null },
+  lastDailyViewGrowth: { type: Number, default: null },
   lastDailyLikeGrowth: { type: Number, default: null }, viewSurge: { type: Boolean, default: false },
   viewSurgeDetectedAt: { type: Date, default: null }, viewVelocityPerDay: { type: Number, default: null },
-  surgeThresholdPerDay: { type: Number, default: null }, rejectionReason: { type: String, default: '' }, matchedKeywords: { type: [String], default: [] }
-}, { timestamps: true, collection: 'adaptive_channel_videos' });
+  typicalViews: { type: Number, default: null }, viewershipScore: { type: Number, default: null }, viewershipScoreUpdatedAt: { type: Date, default: null },
+  surgeThresholdPerDay: { type: Number, default: null }
+}, { timestamps: false, collection: 'adaptive_channel_videos' });
 adaptiveVideoSchema.index({ sourceId: 1, youtubeId: 1 }, { unique: true });
 adaptiveVideoSchema.index({ sourceId: 1, publishedAt: -1 });
 
@@ -127,8 +162,8 @@ const channelProfileSchema = new Schema({
 
 const channelRankingSchema = new Schema({
   sourceId: { type: Schema.Types.ObjectId, required: true }, channelId: { type: String, default: '' }, channelName: { type: String, default: '' },
-  rankingDate: { type: Date, required: true }, rankingType: { type: String, enum: ['recent', 'engagement'], required: true },
-  entries: [{ youtubeId: String, rank: Number, title: String, thumbnail: String, videoUrl: String, publishedAt: Date, views: Number, likes: Number, comments: Number, engagementRate: Number, relativeEngagement: Number, queueStatus: String, accepted: Boolean, rejectionReason: String, matchedKeywords: [String] }]
+  rankingDate: { type: Date, required: true }, rankingType: { type: String, enum: ['recent', 'engagement', 'viewership'], required: true },
+  entries: [{ youtubeId: String, rank: Number, title: String, thumbnail: String, videoUrl: String, publishedAt: Date, views: Number, typicalViews: Number, viewershipScore: Number, likes: Number, comments: Number, engagementRate: Number, relativeEngagement: Number, queueStatus: String, accepted: Boolean, rejectionReason: String, matchedKeywords: [String] }]
 }, { timestamps: true, collection: 'channel_rankings' });
 channelRankingSchema.index({ sourceId: 1, rankingDate: -1, rankingType: 1 }, { unique: true });
 
@@ -145,7 +180,10 @@ module.exports = {
   QueuedVideo: mongoose.models.QueuedVideo || mongoose.model('QueuedVideo', queueSchema, 'youtube_queue'),
   ScanHistory: mongoose.models.ScanHistory || mongoose.model('ScanHistory', historySchema, 'scan_history'),
   ScannedVideoHistory: mongoose.models.ScannedVideoHistory || mongoose.model('ScannedVideoHistory', scannedVideoHistorySchema, 'scanned_video_history'),
+  ScanCheckpoint: mongoose.models.ScanCheckpoint || mongoose.model('ScanCheckpoint', scanCheckpointSchema, 'scan_checkpoints'),
+  GeminiPendingVideo: mongoose.models.GeminiPendingVideo || mongoose.model('GeminiPendingVideo', geminiPendingVideoSchema, 'gemini_pending_videos'),
   ScannerSettings: mongoose.models.ScannerSettings || mongoose.model('ScannerSettings', scannerSettingsSchema),
+  ScanCoordinator: mongoose.models.ScanCoordinator || mongoose.model('ScanCoordinator', scanCoordinatorSchema, 'scan_coordinator'),
   AdaptiveVideo: mongoose.models.AdaptiveVideo || mongoose.model('AdaptiveVideo', adaptiveVideoSchema),
   ChannelProfile: mongoose.models.ChannelProfile || mongoose.model('ChannelProfile', channelProfileSchema),
   ChannelRanking: mongoose.models.ChannelRanking || mongoose.model('ChannelRanking', channelRankingSchema),

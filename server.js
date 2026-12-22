@@ -3,9 +3,10 @@ require('dotenv').config();
 const express = require('express');
 const mongoose = require('mongoose');
 const { connectDB } = require('./db');
-const { Source, QueuedVideo, ScanHistory, ScannedVideoHistory, ScannerSettings, AdaptiveVideo, ChannelProfile, ChannelRanking, VideoStatsHistory } = require('./models');
+const { Source, QueuedVideo, ScanHistory, ScannedVideoHistory, ScanCheckpoint, GeminiPendingVideo, ScannerSettings, AdaptiveVideo, ChannelProfile, ChannelRanking, VideoStatsHistory } = require('./models');
 const scanner = require('./scanner');
 const scheduler = require('./scheduler');
+const homeAssistant = require('./home-assistant');
 const logger = require('./logger');
 const imagekit = require('./imagekit');
 const { validateRegexList } = require('./keyword-search');
@@ -37,7 +38,7 @@ function cleanKeywords(value) {
 function sourceInput(body, partial = false) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw Object.assign(new Error('JSON object required'), { status: 400 });
   const out = {};
-  for (const key of ['name', 'url', 'type', 'matchMode', 'priority', 'enabled', 'autoApproveVideos', 'adaptiveDiscoveryEnabled', 'trendingDiscoveryEnabled', 'dailyTopVideosEnabled', 'dailyTopVideosCount', 'adaptiveContentType', 'visualMatchEnabled', 'visualMatchAutoApprove', 'visualMatchAction', 'keywordSearchMode', 'videosPerScan', 'scanDescription', 'generateNfo', 'thumbnailGeminiEnabled', 'keywords', 'excludeKeywords']) {
+  for (const key of ['name', 'url', 'type', 'matchMode', 'priority', 'enabled', 'autoApproveVideos', 'adaptiveDiscoveryEnabled', 'trendingDiscoveryEnabled', 'dailyTopVideosEnabled', 'dailyTopVideosCount', 'adaptiveContentType', 'scanContentType', 'visualMatchEnabled', 'visualMatchAutoApprove', 'visualMatchAction', 'keywordSearchMode', 'videosPerScan', 'minDurationSeconds', 'maxDurationSeconds', 'scanDescription', 'generateNfo', 'thumbnailGeminiEnabled', 'keywords', 'excludeKeywords']) {
     if (!(key in body)) continue;
     const value = body[key];
     if (key === 'name') { if (typeof value !== 'string' || !value.trim() || value.length > 160) throw Object.assign(new Error('Name is required (max 160 chars)'), { status: 400 }); out.name = value.trim(); }
@@ -54,12 +55,14 @@ function sourceInput(body, partial = false) {
     else if (key === 'dailyTopVideosEnabled') { if (typeof value !== 'boolean') throw Object.assign(new Error('dailyTopVideosEnabled must be boolean'), { status: 400 }); out.dailyTopVideosEnabled = value; }
     else if (key === 'dailyTopVideosCount') { if (!Number.isInteger(value) || value < 1 || value > 10) throw Object.assign(new Error('dailyTopVideosCount must be an integer from 1 to 10'), { status: 400 }); out.dailyTopVideosCount = value; }
     else if (key === 'adaptiveContentType') { if (!['BOTH', 'VIDEOS', 'SHORTS'].includes(value)) throw Object.assign(new Error('adaptiveContentType must be BOTH, VIDEOS, or SHORTS'), { status: 400 }); out.adaptiveContentType = value; }
+    else if (key === 'scanContentType') { if (!['VIDEOS', 'SHORTS', 'BOTH'].includes(value)) throw Object.assign(new Error('scanContentType must be VIDEOS, SHORTS, or BOTH'), { status: 400 }); out.scanContentType = value; }
     else if (key === 'videosPerScan') { if (!Number.isInteger(value) || value < 1 || value > 10000) throw Object.assign(new Error('videosPerScan must be an integer from 1 to 10000'), { status: 400 }); out.videosPerScan = value; }
+    else if (key === 'minDurationSeconds' || key === 'maxDurationSeconds') { if (value !== null && (!Number.isInteger(value) || value < 0 || value > 86400)) throw Object.assign(new Error(`${key} must be an integer from 0 to 86400 seconds, or null`), { status: 400 }); out[key] = value; }
     else if (key === 'scanDescription' || key === 'generateNfo' || key === 'thumbnailGeminiEnabled' || key === 'visualMatchEnabled' || key === 'visualMatchAutoApprove') { if (typeof value !== 'boolean') throw Object.assign(new Error(`${key} must be boolean`), { status: 400 }); out[key] = value; }
     else out[key] = cleanKeywords(value);
   }
   if (out.type && out.type !== 'channel' && out.autoApproveVideos) throw Object.assign(new Error('Automatic video approval is only available for channel sources'), { status: 400 });
-  if (out.type && out.type !== 'channel' && out.adaptiveDiscoveryEnabled) throw Object.assign(new Error('Adaptive Top 10 discovery is only available for channel sources'), { status: 400 });
+  if (out.type && out.type !== 'channel' && out.adaptiveDiscoveryEnabled) throw Object.assign(new Error('Viewership Score Top 10 is only available for channel sources'), { status: 400 });
   if (out.type && out.type !== 'channel' && out.trendingDiscoveryEnabled) throw Object.assign(new Error('Trending discovery is only available for channel sources'), { status: 400 });
   if (out.type && out.type !== 'channel' && out.dailyTopVideosEnabled) throw Object.assign(new Error('Daily Top Videos is only available for channel sources'), { status: 400 });
   if (out.dailyTopVideosEnabled === true) { out.adaptiveDiscoveryEnabled = false; out.trendingDiscoveryEnabled = false; }
@@ -72,6 +75,7 @@ function sourceInput(body, partial = false) {
     catch (err) { throw Object.assign(err, { status: 400 }); }
   }
   if (!partial && (!out.name || !out.url || !out.type)) throw Object.assign(new Error('name, url and type are required'), { status: 400 });
+  if (out.minDurationSeconds != null && out.maxDurationSeconds != null && out.minDurationSeconds > out.maxDurationSeconds) throw Object.assign(new Error('Minimum duration cannot exceed maximum duration'), { status: 400 });
   return out;
 }
 function objectId(value) { if (!mongoose.isValidObjectId(value)) throw Object.assign(new Error('Invalid id'), { status: 400 }); }
@@ -179,10 +183,13 @@ app.put('/api/sources/:id', async (req, res, next) => {
   try {
     objectId(req.params.id);
     const updates = sourceInput(req.body, true);
-    const current = await Source.findById(req.params.id).select('type adaptiveDiscoveryEnabled dailyTopVideosEnabled visualReferences visualReferenceMimeType visualMatchEnabled visualMatchAction keywordSearchMode keywords excludeKeywords');
+    const current = await Source.findById(req.params.id).select('type adaptiveDiscoveryEnabled dailyTopVideosEnabled minDurationSeconds maxDurationSeconds visualReferences visualReferenceMimeType visualMatchEnabled visualMatchAction keywordSearchMode keywords excludeKeywords');
     if (!current) return res.status(404).json({ error: 'Source not found' });
+    const minDuration = updates.minDurationSeconds !== undefined ? updates.minDurationSeconds : current.minDurationSeconds;
+    const maxDuration = updates.maxDurationSeconds !== undefined ? updates.maxDurationSeconds : current.maxDurationSeconds;
+    if (minDuration != null && maxDuration != null && minDuration > maxDuration) throw Object.assign(new Error('Minimum duration cannot exceed maximum duration'), { status: 400 });
     if ((updates.type || current.type) !== 'channel' && updates.autoApproveVideos) throw Object.assign(new Error('Automatic video approval is only available for channel sources'), { status: 400 });
-    if ((updates.type || current.type) !== 'channel' && (updates.adaptiveDiscoveryEnabled ?? current.adaptiveDiscoveryEnabled)) throw Object.assign(new Error('Adaptive Top 10 discovery is only available for channel sources'), { status: 400 });
+    if ((updates.type || current.type) !== 'channel' && (updates.adaptiveDiscoveryEnabled ?? current.adaptiveDiscoveryEnabled)) throw Object.assign(new Error('Viewership Score Top 10 is only available for channel sources'), { status: 400 });
     if ((updates.type || current.type) !== 'channel' && (updates.dailyTopVideosEnabled ?? current.dailyTopVideosEnabled)) throw Object.assign(new Error('Daily Top Videos is only available for channel sources'), { status: 400 });
     if (updates.visualMatchEnabled === true && !current.visualReferences.length && !current.visualReferenceMimeType) throw Object.assign(new Error('Upload a reference image before enabling visual matching'), { status: 400 });
     if ((updates.keywordSearchMode || current.keywordSearchMode) === 'REGEX') {
@@ -203,16 +210,15 @@ app.get('/api/adaptive/:sourceId', async (req, res, next) => {
     const source = await Source.findById(req.params.sourceId).select('name type adaptiveDiscoveryEnabled adaptiveLastRunAt').lean();
     if (!source) return res.status(404).json({ error: 'Source not found' });
     if (!source.adaptiveDiscoveryEnabled) return res.status(409).json({ error: 'Adaptive discovery is not enabled for this source' });
-    const [profile, recent, engagement] = await Promise.all([
+    const [profile, viewership] = await Promise.all([
       ChannelProfile.findOne({ sourceId: source._id }).lean(),
-      ChannelRanking.findOne({ sourceId: source._id, rankingType: 'recent' }).sort({ rankingDate: -1 }).lean(),
-      ChannelRanking.findOne({ sourceId: source._id, rankingType: 'engagement' }).sort({ rankingDate: -1 }).lean()
+      ChannelRanking.findOne({ sourceId: source._id, rankingType: 'viewership' }).sort({ rankingDate: -1 }).lean()
     ]);
-    const ids = [...new Set([...(recent?.entries || []), ...(engagement?.entries || [])].map(item => item.youtubeId))];
+    const ids = [...new Set((viewership?.entries || []).map(item => item.youtubeId))];
     const queue = await QueuedVideo.find({ youtubeId: { $in: ids } }).select('youtubeId status approvalStatus').lean();
     const queueState = new Map(queue.map(item => [item.youtubeId, `${item.approvalStatus}/${item.status}`]));
     const currentQueueState = entries => (entries || []).map(item => ({ ...item, queueStatus: queueState.get(item.youtubeId) || 'NOT_QUEUED' }));
-    res.json({ source, profile, rankings: { recent: currentQueueState(recent?.entries), recentRankingDate: recent?.rankingDate || null, engagement: currentQueueState(engagement?.entries), engagementRankingDate: engagement?.rankingDate || null } });
+    res.json({ source, profile, rankings: { viewership: currentQueueState(viewership?.entries), viewershipRankingDate: viewership?.rankingDate || null } });
   } catch (error) { next(error); }
 });
 app.get('/api/trending', async (_req, res, next) => {
@@ -249,10 +255,13 @@ app.delete('/api/sources/:id', async (req, res, next) => {
     // video when another source still references it; remove videos discovered
     // only by the deleted source.
     const queueItems = await QueuedVideo.find({ 'discoveredSources.sourceId': sourceId }).lean();
+    let queueDeleted = 0;
+    let queueUpdated = 0;
     for (const item of queueItems) {
       const remainingSources = (item.discoveredSources || []).filter(source => String(source.sourceId) !== String(sourceId));
       if (!remainingSources.length) {
         await QueuedVideo.deleteOne({ _id: item._id });
+        queueDeleted++;
         continue;
       }
       const matchedKeywords = [...new Set(remainingSources.flatMap(source => source.matchedKeywords || []))];
@@ -262,11 +271,14 @@ app.delete('/api/sources/:id', async (req, res, next) => {
       await QueuedVideo.updateOne({ _id: item._id }, { $set: {
         discoveredSources: remainingSources, matchedKeywords, priority, priorityRank: bestPriority
       } });
+      queueUpdated++;
     }
 
-    const [history, scannedVideos, adaptiveVideos, profile, rankings, stats] = await Promise.all([
+    const [history, scannedVideos, checkpoints, pendingGemini, adaptiveVideos, profile, rankings, stats] = await Promise.all([
       ScanHistory.deleteMany({ sourceId }),
       ScannedVideoHistory.deleteMany({ sourceId }),
+      ScanCheckpoint.deleteMany({ sourceId }),
+      GeminiPendingVideo.deleteMany({ sourceId }),
       AdaptiveVideo.deleteMany({ sourceId }),
       ChannelProfile.deleteMany({ sourceId }),
       ChannelRanking.deleteMany({ sourceId }),
@@ -274,13 +286,14 @@ app.delete('/api/sources/:id', async (req, res, next) => {
     ]);
     await Source.deleteOne({ _id: sourceId });
     logger.info('source_and_related_data_deleted', {
-      sourceId: req.params.id, sourceName: current.name, queueItems: queueItems.length,
+      sourceId: req.params.id, sourceName: current.name, queueItemsFound: queueItems.length, queueDeleted, queueUpdated,
       scanHistory: history.deletedCount, adaptiveVideos: adaptiveVideos.deletedCount,
       scannedVideos: scannedVideos.deletedCount,
+      checkpoints: checkpoints.deletedCount, pendingGemini: pendingGemini.deletedCount,
       channelProfiles: profile.deletedCount, channelRankings: rankings.deletedCount,
       videoStatsHistory: stats.deletedCount, referenceImages: fileIds.length
     });
-    res.json({ deleted: true, relatedDataDeleted: true });
+    res.json({ deleted: true, relatedDataDeleted: true, queueDeleted, queueUpdated });
   } catch (e) { next(e); }
 });
 app.get('/api/queue', async (req, res, next) => { try {
@@ -319,30 +332,45 @@ app.post('/api/queue/claim', async (req, res, next) => {
       if (item) claimed.push(item);
     }
     logger.info('queue_items_claimed', { claimed: claimed.length, requested: limit, approvalStatusRequired: 'APPROVED' });
+    await homeAssistant.evaluateQueueThreshold();
     res.json({ items: claimed, total: claimed.length });
   } catch (e) { next(e); }
 });
-async function approval(req, res, next, status) { try { objectId(req.params.id); const update = status === 'APPROVED' ? { $set: { approvalStatus: status, status: 'PENDING' } } : { $set: { approvalStatus: status, status: 'AWAITING_APPROVAL' } }; const item = await QueuedVideo.findOneAndUpdate({ _id: req.params.id, status: { $in: ['AWAITING_APPROVAL', 'PENDING'] }, approvalStatus: { $ne: 'REJECTED' } }, update, { new: true }); if (!item) return res.status(409).json({ error: 'Video is missing, already rejected, or has already been claimed/sent; approval cannot be changed now' }); res.json(item); } catch (e) { next(e); } }
+async function approval(req, res, next, status) { try { objectId(req.params.id); const update = status === 'APPROVED' ? { $set: { approvalStatus: status, status: 'PENDING' } } : { $set: { approvalStatus: status, status: 'AWAITING_APPROVAL' } }; const item = await QueuedVideo.findOneAndUpdate({ _id: req.params.id, status: { $in: ['AWAITING_APPROVAL', 'PENDING'] }, approvalStatus: { $ne: 'REJECTED' } }, update, { new: true }); if (!item) return res.status(409).json({ error: 'Video is missing, already rejected, or has already been claimed/sent; approval cannot be changed now' }); await homeAssistant.evaluateQueueThreshold(); res.json(item); } catch (e) { next(e); } }
 app.post('/api/queue/:id/approve', (req, res, next) => approval(req, res, next, 'APPROVED'));
 app.post('/api/queue/:id/reject', (req, res, next) => approval(req, res, next, 'REJECTED'));
-app.post('/api/queue/bulk-approve', async (req, res, next) => { try { const ids = req.body?.ids; if (!Array.isArray(ids) || ids.length < 1 || ids.length > 500 || ids.some(id => !mongoose.isValidObjectId(id))) return res.status(400).json({ error: 'ids must contain 1 to 500 valid IDs' }); const result = await QueuedVideo.updateMany({ _id: { $in: ids }, approvalStatus: 'PENDING', status: { $in: ['AWAITING_APPROVAL', 'PENDING'] } }, { $set: { approvalStatus: 'APPROVED', status: 'PENDING' } }); res.json({ modified: result.modifiedCount }); } catch (e) { next(e); } });
-app.post('/api/queue/:id/retry', async (req, res, next) => { try { objectId(req.params.id); const base = { _id: req.params.id, status: 'FAILED', $expr: { $lt: ['$retryCount', '$maxRetries'] } }; let item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'APPROVED' }, { $set: { status: 'PENDING', lastError: '' } }, { new: true }); if (!item) item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'PENDING' }, { $set: { status: 'AWAITING_APPROVAL', lastError: '' } }, { new: true }); if (!item) return res.status(409).json({ error: 'Video is not eligible for retry' }); res.json(item); } catch (e) { next(e); } });
-app.post('/api/queue/:id/reset', async (req, res, next) => { try { objectId(req.params.id); const base = { _id: req.params.id, status: 'FAILED' }; let item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'APPROVED' }, { $set: { status: 'PENDING', retryCount: 0, lastError: '' } }, { new: true }); if (!item) item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'PENDING' }, { $set: { status: 'AWAITING_APPROVAL', retryCount: 0, lastError: '' } }, { new: true }); if (!item) return res.status(409).json({ error: 'Only non-rejected failed videos can be reset' }); res.json(item); } catch (e) { next(e); } });
-app.post('/api/queue/bulk-retry', async (req, res, next) => { try { const ids = req.body?.ids; if (ids !== undefined && (!Array.isArray(ids) || ids.length > 500 || ids.some(id => !mongoose.isValidObjectId(id)))) return res.status(400).json({ error: 'ids must contain at most 500 valid IDs' }); const base = { status: 'FAILED', $expr: { $lt: ['$retryCount', '$maxRetries'] } }; if (ids) base._id = { $in: ids }; const approved = await QueuedVideo.updateMany({ ...base, approvalStatus: 'APPROVED' }, { $set: { status: 'PENDING', lastError: '' } }); const pending = await QueuedVideo.updateMany({ ...base, approvalStatus: 'PENDING' }, { $set: { status: 'AWAITING_APPROVAL', lastError: '' } }); res.json({ modified: approved.modifiedCount + pending.modifiedCount }); } catch (e) { next(e); } });
+app.post('/api/queue/bulk-approve', async (req, res, next) => { try { const ids = req.body?.ids; if (!Array.isArray(ids) || ids.length < 1 || ids.length > 500 || ids.some(id => !mongoose.isValidObjectId(id))) return res.status(400).json({ error: 'ids must contain 1 to 500 valid IDs' }); const result = await QueuedVideo.updateMany({ _id: { $in: ids }, approvalStatus: 'PENDING', status: { $in: ['AWAITING_APPROVAL', 'PENDING'] } }, { $set: { approvalStatus: 'APPROVED', status: 'PENDING' } }); await homeAssistant.evaluateQueueThreshold(); res.json({ modified: result.modifiedCount }); } catch (e) { next(e); } });
+app.post('/api/queue/:id/retry', async (req, res, next) => { try { objectId(req.params.id); const base = { _id: req.params.id, status: 'FAILED', $expr: { $lt: ['$retryCount', '$maxRetries'] } }; let item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'APPROVED' }, { $set: { status: 'PENDING', lastError: '' } }, { new: true }); if (!item) item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'PENDING' }, { $set: { status: 'AWAITING_APPROVAL', lastError: '' } }, { new: true }); if (!item) return res.status(409).json({ error: 'Video is not eligible for retry' }); await homeAssistant.evaluateQueueThreshold(); res.json(item); } catch (e) { next(e); } });
+app.post('/api/queue/:id/reset', async (req, res, next) => { try { objectId(req.params.id); const base = { _id: req.params.id, status: 'FAILED' }; let item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'APPROVED' }, { $set: { status: 'PENDING', retryCount: 0, lastError: '' } }, { new: true }); if (!item) item = await QueuedVideo.findOneAndUpdate({ ...base, approvalStatus: 'PENDING' }, { $set: { status: 'AWAITING_APPROVAL', retryCount: 0, lastError: '' } }, { new: true }); if (!item) return res.status(409).json({ error: 'Only non-rejected failed videos can be reset' }); await homeAssistant.evaluateQueueThreshold(); res.json(item); } catch (e) { next(e); } });
+app.post('/api/queue/bulk-retry', async (req, res, next) => { try { const ids = req.body?.ids; if (ids !== undefined && (!Array.isArray(ids) || ids.length > 500 || ids.some(id => !mongoose.isValidObjectId(id)))) return res.status(400).json({ error: 'ids must contain at most 500 valid IDs' }); const base = { status: 'FAILED', $expr: { $lt: ['$retryCount', '$maxRetries'] } }; if (ids) base._id = { $in: ids }; const approved = await QueuedVideo.updateMany({ ...base, approvalStatus: 'APPROVED' }, { $set: { status: 'PENDING', lastError: '' } }); const pending = await QueuedVideo.updateMany({ ...base, approvalStatus: 'PENDING' }, { $set: { status: 'AWAITING_APPROVAL', lastError: '' } }); await homeAssistant.evaluateQueueThreshold(); res.json({ modified: approved.modifiedCount + pending.modifiedCount }); } catch (e) { next(e); } });
 let scanPromise = null;
-app.post('/api/scan', async (_req, res, next) => { try { if (scanPromise) return res.status(409).json({ error: 'A full scan is already running' }); scanPromise = scanner.scanAll(); res.status(202).json({ message: 'Scan started' }); scanPromise.catch(e => console.error('[api] scan error:', e.message)).finally(() => { scanPromise = null; }); } catch (e) { next(e); } });
-app.post('/api/scan/:sourceId', async (req, res, next) => { try { objectId(req.params.sourceId); const result = await scanner.scanOne(req.params.sourceId); res.json(result); } catch (e) { next(e); } });
+app.post('/api/scan', async (_req, res, next) => { try {
+  if (scanPromise) return res.status(409).json({ error: 'A full scan is already running' });
+  scanPromise = scanner.scanAll({ force: true });
+  res.status(202).json({ message: 'Scan started' });
+  scanPromise.then(() => homeAssistant.evaluateQueueThreshold()).catch(e => console.error('[api] scan error:', e.message)).finally(() => { scanPromise = null; });
+} catch (e) { next(e); } });
+app.post('/api/scan/:sourceId', async (req, res, next) => { try {
+  objectId(req.params.sourceId);
+  // Run source scans out of band so slow yt-dlp/Gemini requests do not keep
+  // the dashboard request open. ScanHistory is written by scanSource.
+  const sourceId = req.params.sourceId;
+  res.status(202).json({ message: 'Scan started', sourceId });
+  setImmediate(() => scanner.scanOne(sourceId)
+    .then(() => homeAssistant.evaluateQueueThreshold())
+    .catch(error => logger.error('source_scan_background_failed', { sourceId, message: error.message })));
+} catch (e) { next(e); } });
 app.get('/api/scan-history', async (req, res, next) => { try { const page = Math.max(1, Number.parseInt(req.query.page || '1', 10) || 1); const limit = Math.max(1, Math.min(100, Number.parseInt(req.query.limit || '50', 10) || 50)); const sort = requestedSort(req, { startedAt: 'startedAt', sourceName: 'sourceName', matched: 'matched', errors: 'errorCount' }, { startedAt: -1 }); if (!sort) return res.status(400).json({ error: 'Invalid scan history sort or order' }); const [items, total] = await Promise.all([ScanHistory.find().sort(sort).skip((page - 1) * limit).limit(limit).lean(), ScanHistory.countDocuments()]); res.json({ items, total, page, limit }); } catch (e) { next(e); } });
 app.get('/api/scan-history/:sourceId', async (req, res, next) => { try { objectId(req.params.sourceId); res.json(await ScanHistory.find({ sourceId: req.params.sourceId }).sort({ startedAt: -1 }).limit(100).lean()); } catch (e) { next(e); } });
 app.get('/api/scan-history/:sourceId/videos', async (req, res, next) => { try {
   objectId(req.params.sourceId);
   const page = Math.max(1, Number.parseInt(req.query.page || '1', 10) || 1); const limit = Math.max(1, Math.min(100, Number.parseInt(req.query.limit || '25', 10) || 25));
   const filter = { sourceId: req.params.sourceId }; const outcome = String(req.query.outcome || '');
-  if (['KEYWORD_REJECTED', 'GEMINI_REJECTED', 'ERROR', 'SKIPPED', 'MATCHED'].includes(outcome)) filter.result = outcome;
+  if (['KEYWORD_REJECTED', 'DURATION_REJECTED', 'GEMINI_REJECTED', 'ERROR', 'SKIPPED', 'MATCHED'].includes(outcome)) filter.result = outcome;
   else if (['APPROVED', 'PENDING', 'REJECTED'].includes(outcome)) {
     const decisions = await QueuedVideo.find({ 'discoveredSources.sourceId': new mongoose.Types.ObjectId(req.params.sourceId), approvalStatus: outcome }).select('youtubeId').lean();
     filter.result = 'MATCHED'; filter.youtubeId = { $in: decisions.map(item => item.youtubeId) };
-  } else if (outcome === 'FILTERED') filter.result = { $in: ['KEYWORD_REJECTED', 'GEMINI_REJECTED'] };
+  } else if (outcome === 'FILTERED') filter.result = { $in: ['KEYWORD_REJECTED', 'DURATION_REJECTED', 'GEMINI_REJECTED'] };
   const [items, total] = await Promise.all([ScannedVideoHistory.find(filter).sort({ scannedAt: -1, _id: -1 }).skip((page - 1) * limit).limit(limit).lean(), ScannedVideoHistory.countDocuments(filter)]);
   const ids = items.map(item => item.youtubeId);
   const queueItems = await QueuedVideo.find({ youtubeId: { $in: ids }, 'discoveredSources.sourceId': new mongoose.Types.ObjectId(req.params.sourceId) }).select('youtubeId approvalStatus status').lean();
@@ -384,14 +412,18 @@ async function start() {
   logger.info('server_starting', { port: Number(process.env.PORT || 3000), logLevel: process.env.LOG_LEVEL || 'info' });
   await connectDB();
   logger.info('mongodb_connected');
-  await Promise.all([Source.init(), QueuedVideo.init(), ScanHistory.init(), ScannedVideoHistory.init(), ScannerSettings.init(), AdaptiveVideo.init(), ChannelProfile.init(), ChannelRanking.init(), VideoStatsHistory.init()]);
+  await scanner.compactAdaptiveVideoStorage();
+  await scanner.compactScannedVideoHistoryStorage();
+  await Promise.all([Source.init(), QueuedVideo.init(), ScanHistory.init(), ScannedVideoHistory.init(), ScanCheckpoint.init(), GeminiPendingVideo.init(), ScannerSettings.init(), AdaptiveVideo.init(), ChannelProfile.init(), ChannelRanking.init(), VideoStatsHistory.init()]);
+  await ScannedVideoHistory.syncIndexes();
   await scanner.migrateLegacyThumbnailSetting();
-  logger.info('mongodb_indexes_ready', { collections: ['sources', 'youtube_queue', 'scan_history', 'scanner_settings'] });
+  logger.info('mongodb_indexes_ready', { collections: ['sources', 'youtube_queue', 'scan_history', 'scanned_video_history', 'scan_checkpoints', 'gemini_pending_videos', 'scanner_settings'] });
   const approvalHoldback = await QueuedVideo.updateMany({ status: 'PENDING', approvalStatus: { $ne: 'APPROVED' } }, { $set: { status: 'AWAITING_APPROVAL' } });
   if (approvalHoldback.modifiedCount) logger.warn('unapproved_queue_items_held_back', { movedToAwaitingApproval: approvalHoldback.modifiedCount });
   const port = Number(process.env.PORT || 3000);
   app.listen(port, '0.0.0.0', () => logger.info('server_listening', { port, trustedLanOnly: true }));
   await scheduler.startScheduler();
+  homeAssistant.start();
 }
 if (require.main === module) start().catch(err => { logger.error('server_startup_failed', { message: err.message, stack: err.stack }); process.exit(1); });
 module.exports = app;

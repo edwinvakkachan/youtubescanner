@@ -29,16 +29,17 @@ function computeProfile(videos, now = new Date()) {
   };
 }
 function rankVideos(videos, profile) {
-  const recent = videos.filter(video => Number.isFinite(video.views)).sort((a, b) => b.views - a.views).slice(0, 10);
-  const threshold = profile.minimumViewsThreshold;
-  const engagement = videos.filter(video => Number.isFinite(video.views) && video.views > 0 && video.views >= (threshold ?? 0)
-    && Number.isFinite(video.likes) && Number.isFinite(video.comments) && Number.isFinite(video.engagementRate))
-    .sort((a, b) => b.engagementRate - a.engagementRate).slice(0, 10);
+  const typicalViews = profile.medianViews;
+  const viewership = videos.filter(video => Number.isFinite(video.views) && video.views > 0 && Number.isFinite(typicalViews) && typicalViews > 0)
+    .map(video => ({ ...video, viewershipScore: video.views / typicalViews, typicalViews }))
+    .filter(video => video.viewershipScore > 1)
+    .sort((a, b) => b.viewershipScore - a.viewershipScore || b.views - a.views || new Date(b.publishedAt) - new Date(a.publishedAt))
+    .slice(0, 10);
   const toEntry = (video, rank) => ({
     youtubeId: video.youtubeId, rank: rank + 1, title: video.title || '', thumbnail: video.thumbnail || '', videoUrl: video.videoUrl || '', publishedAt: video.publishedAt,
-    views: video.views, likes: video.likes, comments: video.comments, engagementRate: video.engagementRate,
-    relativeEngagement: Number.isFinite(video.engagementRate) && Number.isFinite(profile.medianEngagementRate) && profile.medianEngagementRate > 0 ? video.engagementRate / profile.medianEngagementRate : null
+    views: video.views, typicalViews: video.typicalViews, viewershipScore: video.viewershipScore,
+    likes: video.likes, comments: video.comments, engagementRate: video.engagementRate
   });
-  return { recent: recent.map(toEntry), engagement: engagement.map(toEntry) };
+  return { viewership: viewership.map(toEntry) };
 }
 module.exports = { computeProfile, rankVideos, quantile, median, mean };
