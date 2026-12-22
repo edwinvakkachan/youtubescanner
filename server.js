@@ -92,7 +92,22 @@ function requestedSort(req, allowed, fallback) {
   return result;
 }
 app.get('/api/health', (_req, res) => res.json({ ok: true, database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected' }));
-app.get('/api/sources', async (_req, res, next) => { try { res.json(await Source.find().sort({ type: 1, name: 1 }).lean()); } catch (e) { next(e); } });
+app.get('/api/sources', async (_req, res, next) => { try {
+  const [sources, recentScans] = await Promise.all([
+    Source.find().sort({ type: 1, name: 1 }).lean(),
+    ScanHistory.aggregate([
+      { $sort: { startedAt: -1 } },
+      { $group: { _id: '$sourceId', scans: { $push: { status: '$status', errorCount: '$errorCount' } } } },
+      { $project: { scans: { $slice: ['$scans', 10] } } }
+    ])
+  ]);
+  const scansBySource = new Map(recentScans.map(item => [String(item._id), item.scans]));
+  res.json(sources.map(source => {
+    const scans = scansBySource.get(String(source._id)) || [];
+    const failedScans = scans.filter(scan => scan.status === 'FAILED' || Number(scan.errorCount || 0) > 0).length;
+    return { ...source, lastScanStatus: scans[0]?.status || null, recentFailureCount: failedScans, recentScanCount: scans.length };
+  }));
+} catch (e) { next(e); } });
 app.post('/api/sources', async (req, res, next) => {
   try {
     const input = sourceInput(req.body);
