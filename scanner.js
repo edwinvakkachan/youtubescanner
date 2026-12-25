@@ -4,9 +4,10 @@ const { spawn } = require('node:child_process');
 const readline = require('node:readline');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { connectDB } = require('./db');
-const { Source, QueuedVideo, ScanHistory, ScannedVideoHistory, ScanCheckpoint, GeminiPendingVideo, AdaptiveVideo, ChannelProfile, ChannelRanking, VideoStatsHistory, ScanCoordinator } = require('./models');
+const { Source, QueuedVideo, ScanHistory, ScannedVideoHistory, ScanCheckpoint, GeminiPendingVideo, AdaptiveVideo, ChannelProfile, ChannelRanking, VideoStatsHistory, ScanCoordinator, ScannerSettings } = require('./models');
 const logger = require('./logger');
 const imagekit = require('./imagekit');
 const { compileSafeRegex } = require('./keyword-search');
@@ -29,6 +30,13 @@ function scanTimeoutMs() {
 }
 function scanDeadlineSignal() {
   return scanDeadlineAt ? AbortSignal.timeout(Math.max(1, remainingScanMs())) : undefined;
+}
+async function createCookieFile() {
+  const settings = await ScannerSettings.findById('global').select('+youtubeCookies').lean();
+  if (!settings?.youtubeCookies) return null;
+  const filePath = path.join(os.tmpdir(), `youtube-scanner-cookies-${process.pid}-${randomUUID()}.txt`);
+  await fs.writeFile(filePath, `${settings.youtubeCookies}\n`, { encoding: 'utf8', mode: 0o600 });
+  return filePath;
 }
 
 const GLOBAL_SCAN_LEASE_MS = 6 * 60 * 1000;
@@ -59,10 +67,12 @@ async function withGlobalScanLock(run) {
   }
 }
 
-function runYtDlp(source, limit, stopAfterVideoId = '', checkpoint = [], url = source.url) {
+async function runYtDlp(source, limit, stopAfterVideoId = '', checkpoint = [], url = source.url) {
+  const cookieFile = await createCookieFile();
   return new Promise((resolve, reject) => {
     const executable = process.env.YT_DLP_PATH || 'yt-dlp';
     const args = ['--dump-json', '--lazy-playlist'];
+    if (cookieFile) args.push('--cookies', cookieFile);
     const offset = checkpoint.length;
     if (offset) args.push('--playlist-items', `${offset + 1}:${stopAfterVideoId ? '' : limit}`);
     else if (!stopAfterVideoId) args.push('--playlist-end', String(limit));
@@ -119,9 +129,10 @@ function runYtDlp(source, limit, stopAfterVideoId = '', checkpoint = [], url = s
     });
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
     child.on('spawn', () => logger.info('ytdlp_process_started', { sourceId: String(source._id), sourceName: source.name, executable, maxEntries: limit, metadataOnly: true, videoDownload: false }));
-    child.on('error', err => { if (!settled) { settled = true; clearTimeout(timeout); clearInterval(heartbeat); reject(err); } });
+    child.on('error', err => { if (!settled) { settled = true; clearTimeout(timeout); clearInterval(heartbeat); if (cookieFile) fs.rm(cookieFile, { force: true }).catch(() => {}); reject(err); } });
     child.on('close', code => {
       clearTimeout(timeout); clearInterval(heartbeat);
+      if (cookieFile) fs.rm(cookieFile, { force: true }).catch(() => {});
       if (settled) return;
       settled = true;
       checkpointWrites.then(() => {
@@ -176,11 +187,13 @@ function monthsAgoDate(months, from = new Date()) {
   const lastDay = new Date(Date.UTC(targetMonthStart.getUTCFullYear(), targetMonthStart.getUTCMonth() + 1, 0)).getUTCDate();
   return new Date(Date.UTC(targetMonthStart.getUTCFullYear(), targetMonthStart.getUTCMonth(), Math.min(day, lastDay), from.getUTCHours(), from.getUTCMinutes(), from.getUTCSeconds(), from.getUTCMilliseconds()));
 }
-function runAdaptiveFeed(source, url, contentType, target, cutoffDate) {
+async function runAdaptiveFeed(source, url, contentType, target, cutoffDate) {
+  const cookieFile = await createCookieFile();
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
     const executable = process.env.YT_DLP_PATH || 'yt-dlp';
     const args = ['--dump-json', '--lazy-playlist', '--retries', '3', '--extractor-retries', '3', '--socket-timeout', '30'];
+    if (cookieFile) args.push('--cookies', cookieFile);
     if (cutoffDate) args.push('--dateafter', cutoffDate.toISOString().slice(0, 10).replace(/-/g, ''));
     args.push('--ignore-errors', '--no-warnings', '--skip-download', url);
     const child = spawn(executable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -222,9 +235,10 @@ function runAdaptiveFeed(source, url, contentType, target, cutoffDate) {
       }
     });
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
-    child.on('error', error => { if (!settled) { settled = true; clearTimers(); reject(error); } });
+    child.on('error', error => { if (!settled) { settled = true; clearTimers(); if (cookieFile) fs.rm(cookieFile, { force: true }).catch(() => {}); reject(error); } });
     child.on('close', code => {
       clearTimers(); if (settled) return; settled = true;
+      if (cookieFile) fs.rm(cookieFile, { force: true }).catch(() => {});
       if (timedOut) return reject(new Error(remainingScanMs() <= 0 ? 'Scan deadline reached' : `Adaptive yt-dlp discovery timed out after ${YT_DLP_TIMEOUT_MINUTES} minutes`));
       if (code !== 0 && !entries.length && !stopReason) {
         const unavailableLines = stderr.split(/\r?\n/).filter(line => /\[youtube\].*(?:This video is not available|Private video|Video unavailable)/i.test(line));

@@ -51,3 +51,5 @@ dialog::backdrop{background:#0009}
 .status-line{display:flex;align-items:center;gap:5px}.status-line small{width:38px;color:var(--muted);font-size:9px}
 .rejection-reason{color:var(--red);font-size:11px;font-weight:600;max-width:260px;display:inline-block;white-space:normal}
 .historydetails{display:block;max-width:300px;margin-top:5px;color:var(--red);font-size:10px}.historydetails summary{cursor:pointer;max-height:2.8em;overflow:hidden;line-height:1.4;word-break:break-word}.historyerrorlist{max-height:220px;overflow:auto;margin-top:6px;padding:7px;background:#172125;border-radius:5px;white-space:pre-wrap;word-break:break-word}.historyerrorlist div+div{margin-top:5px}
+
+.source-card-last-failed{border-color:#e6a23c;background:#fffaf0}.source-card-frequent-failures{border-color:#d66a61;background:#e8f5f2}.source-card-last-failed .cardfoot small{color:#a46a09}.source-card-frequent-failures .cardfoot small{color:#ac514b}

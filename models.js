@@ -119,6 +119,7 @@ geminiPendingVideoSchema.index({ sourceId: 1, youtubeId: 1 }, { unique: true });
 
 const scannerSettingsSchema = new Schema({
   _id: { type: String, default: 'global' },
+  youtubeCookies: { type: String, default: '', select: false },
   autoScanEnabled: { type: Boolean, default: true },
   scanIntervalMinutes: { type: Number, default: 240, min: 1, max: 10080 },
   homeAssistantQueueAlertActive: { type: Boolean, default: false },
